@@ -1,13 +1,15 @@
+import re
 from decimal import Decimal, InvalidOperation
 
 from django.db.models import Avg, Count, Max, Min, Q
-from rest_framework import viewsets, permissions
 from rest_framework import permissions, viewsets
-from apps.accounts.permissions import IsTechnologyEditor
+from rest_framework.exceptions import ValidationError
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from apps.technology.search import parse_query
+from apps.accounts.permissions import IsTechnologyEditor
+from apps.methods.models import WeldingMethod
+from apps.technology.search import material_ids_containing, split_query
 from .models import WeldingCard, WeldPass
 from .serializers import WeldingCardListSerializer, WeldingCardSerializer
 
@@ -26,13 +28,54 @@ def _dec(value):
         return None
 
 
+def _positive_id(raw: str | None, key: str) -> int | None:
+    """Проверяем числовые ID фильтров, чтобы неверный ввод не давал 500."""
+    if raw in (None, ""):
+        return None
+    if not re.fullmatch(r"[0-9]{1,18}", raw) or int(raw) <= 0:
+        raise ValidationError({key: "Ожидается положительный числовой ID."})
+    return int(raw)
+
+
+def _thickness(raw: str | None, key: str) -> Decimal | None:
+    """Толщина — неотрицательное конечное число; запятая допустима."""
+    if raw in (None, ""):
+        return None
+    try:
+        value = Decimal(raw.replace(",", "."))
+    except (InvalidOperation, AttributeError):
+        raise ValidationError({key: "Введите число в миллиметрах."})
+    if not value.is_finite() or not (Decimal("0") <= value <= Decimal("99999.99")):
+        raise ValidationError({key: "Толщина должна быть от 0 до 99999,99 мм."})
+    return value
+
+
+def _seam_matches(*, material_id=None, material_mark=None, material_ids=None, lo=None, hi=None):
+    """Материал и толщина должны относиться к ОДНОЙ позиции соединения.
+
+    Ошибка прежней реализации: материал мог совпасть у позиции 1,
+    а подходящая толщина — у позиции 2 (другого материала).
+    """
+    def position(index):
+        prefix = "operation__seam__"
+        condition = Q()
+        if material_id is not None:
+            condition &= Q(**{f"{prefix}material_{index}_id": material_id})
+        if material_mark is not None:
+            condition &= Q(**{f"{prefix}material_{index}__marka__iexact": material_mark})
+        if material_ids is not None:
+            condition &= Q(**{f"{prefix}material_{index}_id__in": material_ids})
+        if lo is not None:
+            condition &= Q(**{f"{prefix}thickness_{index}__gte": lo})
+        if hi is not None:
+            condition &= Q(**{f"{prefix}thickness_{index}__lte": hi})
+        return condition
+
+    return position(1) | position(2)
+
+
 class WeldingCardViewSet(viewsets.ModelViewSet):
     """Технологические карты."""
-
-    permission_classes = [
-    permissions.IsAuthenticated,
-    IsTechnologyEditor,
-]
 
     # вся цепочка операция → деталь / шов → материалы тянется сразу:
     # иначе на каждую строку списка пойдёт по пять запросов
@@ -46,6 +89,8 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
         "equipment",
     ).prefetch_related("passes", "passes__speed_unit")
     serializer_class = WeldingCardSerializer
+    # Просматривать можно всем вошедшим, менять — только технологу/админу.
+    permission_classes = [permissions.IsAuthenticated, IsTechnologyEditor]
 
     def get_serializer_class(self):
         if self.action == "list":
@@ -53,31 +98,105 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
         return WeldingCardSerializer
 
     def get_queryset(self):
+        """Фильтруем карты на сервере: одной отправки параметров с фронта мало.
+
+        Свободный поиск и расширенные фильтры можно комбинировать.
+        Для материала+толщины используем один и тот же лист соединения.
+        """
         queryset = super().get_queryset()
-        search_query = self.request.query_params.get('search', '')
-        
-        if search_query:
-            parsed = parse_query(search_query)
-            
-            # Фильтруем по материалу (если распознан)
-            if 'material' in parsed:
-                queryset = queryset.filter(
-                    Q(operation__seam__material_1__marka__icontains=parsed['material']) |
-                    Q(operation__seam__material_2__marka__icontains=parsed['material'])
+        params = self.request.query_params
+
+        # 1. Разбираем свободный поиск. Распознанный материал/толщину
+        # фильтруем строго; все остальные слова ищем как обычный текст.
+        # Важно: «12Х» — это НЕ неизвестный запрос, а часть марки.
+        search = params.get("search", "").strip()
+        parsed, words = split_query(search)
+
+        # 2. Расширенные фильтры с CardsPage: фронт их уже передаёт,
+        # но в старой версии ViewSet они вообще не применялись.
+        part_id = _positive_id(params.get("part"), "part")
+        if part_id is not None:
+            queryset = queryset.filter(operation__part_id=part_id)
+
+        method = params.get("method", "").strip()
+        if method:
+            queryset = queryset.filter(method_id=method)
+
+        process = params.get("process", "").strip()
+        if process:
+            if process not in WeldingMethod.Process.values:
+                raise ValidationError({"process": "Неизвестный процесс сварки."})
+            queryset = queryset.filter(method__process=process)
+
+        equipment_id = _positive_id(params.get("equipment"), "equipment")
+        if equipment_id is not None:
+            queryset = queryset.filter(equipment_id=equipment_id)
+
+        # 3. Объединяем свободный поиск с расширенными ограничениями.
+        # Материал и размер ОБЯЗАТЕЛЬНО должны совпасть в одной позиции
+        # соединения. Особенно важно для сочетаний разных материалов.
+        material_id = _positive_id(params.get("material"), "material")
+        lo = _thickness(params.get("thickness_from"), "thickness_from")
+        hi = _thickness(params.get("thickness_to"), "thickness_to")
+        if lo is not None and hi is not None and lo > hi:
+            raise ValidationError({"thickness_to": "Значение «до» меньше значения «от»."})
+
+        search_lo = parsed.get("thickness_min")
+        search_hi = parsed.get("thickness_max")
+        if search_lo is not None:
+            lo = max(lo, search_lo) if lo is not None else search_lo
+        if search_hi is not None:
+            hi = min(hi, search_hi) if hi is not None else search_hi
+
+        # Например, поиск «8 мм» + расширенный фильтр «10–12 мм»
+        # противоречив. Это пустая выборка, а не ошибка сервера.
+        if lo is not None and hi is not None and lo > hi:
+            return queryset.none()
+
+        material_mark = parsed.get("material")
+        if material_id is not None or material_mark is not None or lo is not None or hi is not None:
+            queryset = queryset.filter(_seam_matches(
+                material_id=material_id, material_mark=material_mark,
+                lo=lo, hi=hi,
+            ))
+
+        # 4. Свободные слова: для КАЖДОГО слова объединяем совпадения
+        # по материалу, номеру детали/карты и русскому названию способа.
+        # Между словами действует И: «ручная 12Х» найдёт способ + марку.
+        # Частичную марку с толщиной проверяем в ОДНОЙ позиции шва.
+        for word in words:
+            matched_ids = material_ids_containing(word)
+            text_match = (
+                Q(card_no__icontains=word)
+                | Q(operation__part__number__icontains=word)
+                | Q(operation__part__name__icontains=word)
+                | Q(method__name__icontains=word)
+                | Q(method__designation__icontains=word)
+            )
+
+            # Русские наименования процессов — тоже часть справочника.
+            # Не требуем от технолога вводить английские TIG или MIG.
+            matched_processes = [
+                value for value, label in WeldingMethod.Process.choices
+                if word.casefold() in label.casefold()
+            ]
+            if matched_processes:
+                text_match |= Q(method__process__in=matched_processes)
+
+            if matched_ids:
+                # При наличии толщины не допускаем совпадения марки
+                # в одной позиции и толщины в другой.
+                text_match |= _seam_matches(
+                    material_ids=matched_ids, lo=lo, hi=hi,
                 )
-            
-            # Фильтруем по толщине (если распознана)
-            if 'thickness_min' in parsed:
-                queryset = queryset.filter(
-                    Q(operation__seam__thickness_1__gte=parsed['thickness_min']) |
-                    Q(operation__seam__thickness_2__gte=parsed['thickness_min'])
-                )
-            if 'thickness_max' in parsed:
-                queryset = queryset.filter(
-                    Q(operation__seam__thickness_1__lte=parsed['thickness_max']) |
-                    Q(operation__seam__thickness_2__lte=parsed['thickness_max'])
-                )
-        
+            queryset = queryset.filter(text_match)
+
+        released = params.get("released", "")
+        if released:
+            if released not in ("0", "1"):
+                raise ValidationError({"released": "Ожидается 0 (черновик) или 1 (выпущена)."})
+            queryset = queryset.filter(is_released=(released == "1"))
+
         return queryset
 
     @action(detail=False, methods=["get"])
