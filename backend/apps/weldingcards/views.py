@@ -1,7 +1,9 @@
 from decimal import Decimal, InvalidOperation
 
 from django.db.models import Avg, Count, Max, Min, Q
-from rest_framework import viewsets
+from rest_framework import viewsets, permissions
+from rest_framework import permissions, viewsets
+from apps.accounts.permissions import IsTechnologyEditor
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
@@ -26,6 +28,11 @@ def _dec(value):
 
 class WeldingCardViewSet(viewsets.ModelViewSet):
     """Технологические карты."""
+
+    permission_classes = [
+    permissions.IsAuthenticated,
+    IsTechnologyEditor,
+]
 
     # вся цепочка операция → деталь / шов → материалы тянется сразу:
     # иначе на каждую строку списка пойдёт по пять запросов
