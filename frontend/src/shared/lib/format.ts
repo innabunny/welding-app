@@ -1,4 +1,5 @@
 import type { DecimalString } from '@/shared/types/common'
+import { siteDate, siteDayKey, siteTime } from '@/shared/lib/siteDateTime'
 
 const DASH = '—'
 
@@ -34,23 +35,19 @@ export function formatRange(
 /** «24.09» — для коротких списков */
 export function formatShortDate(iso: string | null | undefined): string {
   if (!iso) return DASH
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return DASH
-  return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })
+  return siteDate(iso, { day: '2-digit', month: '2-digit' })
 }
 
 /** «24.09.2026» */
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) return DASH
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return DASH
-  return d.toLocaleDateString('ru-RU')
+  return siteDate(iso)
 }
 
 /** «24 сентября 2026, среда» */
 export function formatLongDate(date: Date): string {
-  const day = date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })
-  const weekday = date.toLocaleDateString('ru-RU', { weekday: 'long' })
+  const day = siteDate(date, { day: 'numeric', month: 'long', year: 'numeric' })
+  const weekday = siteDate(date, { weekday: 'long' })
   return `${day.replace(/\s*г\.$/, '')}, ${weekday}`
 }
 
@@ -58,7 +55,8 @@ export function formatLongDate(date: Date): string {
 export function daysUntil(isoDate: string, today = new Date()): number {
   const [y, m, d] = isoDate.split('-').map(Number)
   const target = Date.UTC(y ?? 0, (m ?? 1) - 1, d ?? 1)
-  const now = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())
+  const [ty, tm, td] = siteDayKey(today).split('-').map(Number)
+  const now = Date.UTC(ty ?? 0, (tm ?? 1) - 1, td ?? 1)
   return Math.round((target - now) / 86_400_000)
 }
 
@@ -81,10 +79,6 @@ export function initials(name: string): string {
 export function formatWhen(iso: string | null | undefined, now = new Date()): string {
   if (!iso) return DASH
   const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return DASH
-  const today =
-    d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
-  return today
-    ? d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
-    : d.toLocaleDateString('ru-RU')
+  if (!Number.isFinite(d.getTime())) return DASH
+  return siteDayKey(d) === siteDayKey(now) ? siteTime(d) : siteDate(d)
 }

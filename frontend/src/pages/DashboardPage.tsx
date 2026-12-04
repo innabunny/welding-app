@@ -5,6 +5,7 @@ import { EquipmentFleet } from '@/features/dashboard/EquipmentFleet';
 import { QuickAccess } from '@/features/dashboard/QuickAccess';
 import { RecentWelds } from '@/features/dashboard/RecentWelds';
 import { useSession } from '@/shared/api/session';
+import { siteHour } from '@/shared/lib/siteDateTime';
 
 function greeting(hour: number): string {
   if (hour < 5) return 'Доброй ночи';
@@ -20,7 +21,6 @@ function firstName(fullName: string): string {
 
 export function DashboardPage() {
   const user = useSession((s) => s.user);
-  const now = new Date();
   const name = user ? firstName(user.name) || user.login : '';
 
   return (
@@ -28,7 +28,7 @@ export function DashboardPage() {
       <div className="mb-[22px] flex flex-wrap items-end justify-between gap-5">
         <div>
           <h1 className="mb-1 text-xl font-heading tracking-heading sm:text-2xl">
-            {greeting(now.getHours())}
+            {greeting(siteHour())}
             {name && `, ${name}`}
           </h1>
           <p className="text-nav text-muted">Что требует внимания сегодня</p>

@@ -2,6 +2,7 @@ import { ClipboardCheck } from 'lucide-react'
 import { useId, useState, type FormEvent } from 'react'
 import { errorMessage, fieldErrors } from '@/shared/api/errors'
 import { cn } from '@/shared/lib/cn'
+import { siteDayKey } from '@/shared/lib/siteDateTime'
 import { toast } from '@/shared/lib/toast'
 import type { InspectionCreate, InspectionMethod, InspectionResult, OperationRun } from '@/shared/types/welding'
 import { Button } from '@/shared/ui/Button'
@@ -69,8 +70,8 @@ function InspectionForm({ run, create, onDone }: {
     result: 'годен',
     defects: [],
     reportNo: '',
-    // местная дата, не UTC: ночью toISOString дал бы вчерашнее число
-    inspectedAt: new Date().toLocaleDateString('sv-SE'),
+    // Календарная дата предприятия, а не компьютера пользователя.
+    inspectedAt: siteDayKey(),
     conclusion: '',
   })
   const conclusionId = useId()

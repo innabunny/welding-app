@@ -5,6 +5,7 @@
 import { ChevronRight, CircleAlert, CircleCheck, FlaskConical, Gauge, Layers } from 'lucide-react'
 import { useState, type CSSProperties, type ReactNode } from 'react'
 import { cn } from '@/shared/lib/cn'
+import { siteDate } from '@/shared/lib/siteDateTime'
 import type {
   EquipmentType,
   MaterialLine,
@@ -266,7 +267,7 @@ export function LoadCard({ load, period }: { load: SummaryLoad; period: 'shift' 
 // ───────────── отклонения от режима ─────────────
 
 export function DeviationsCard({ s }: { s: SummaryDeviations }) {
-  const at = (iso: string) => `${new Date(iso).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })} ${formatTime(iso)}`
+  const at = (iso: string) => `${siteDate(iso, { day: '2-digit', month: '2-digit' })} ${formatTime(iso)}`
   return (
     <Card title="Отклонения от режима" icon={<CircleAlert />} tone={s.pending > 0 ? 'crit' : undefined}>
       {s.total === 0 ? (

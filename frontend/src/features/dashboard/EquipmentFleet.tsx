@@ -4,6 +4,7 @@ import { useEquipmentList } from '@/features/equipment/queries'
 import { paths } from '@/layouts/navigation'
 import { cn } from '@/shared/lib/cn'
 import { plural } from '@/shared/lib/format'
+import { siteTime } from '@/shared/lib/siteDateTime'
 import type { Equipment } from '@/shared/types/equipment'
 import type { WeldingSession } from '@/shared/types/welding'
 import { Panel } from '@/shared/ui/Card'
@@ -11,7 +12,7 @@ import { EmptyState, ErrorState, SkeletonRows } from '@/shared/ui/States'
 import { useActiveSessions } from './queries'
 
 function timeOf(iso: string): string {
-  return new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+  return siteTime(iso)
 }
 
 function Machine({ item, session }: { item: Equipment; session: WeldingSession | undefined }) {

@@ -19,6 +19,7 @@ import {
 import { useNow } from '@/features/telemetry/useNow'
 import { useTelemetrySocket } from '@/features/telemetry/useTelemetrySocket'
 import { cn } from '@/shared/lib/cn'
+import { siteDayKey } from '@/shared/lib/siteDateTime'
 import type { EquipmentType, SummaryFilters } from '@/shared/types/summary'
 import { ErrorState, SkeletonRows } from '@/shared/ui/States'
 
@@ -30,19 +31,14 @@ const PERIODS: { key: Exclude<Period, 'custom'>; label: string }[] = [
   { key: '30', label: '30 дней' },
 ]
 
-/** Дата в местном поясе: «2026-10-31» */
-function isoDay(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
-}
-
 function range(period: Period, from: string | null, to: string | null, now: number): [string, string] {
-  const today = isoDay(new Date(now))
+  const today = siteDayKey(now)
   if (period === 'custom' && from && to) return [from, to]
   if (period === '7' || period === '30') {
-    const start = new Date(now)
-    start.setDate(start.getDate() - Number(period) + 1)
-    return [isoDay(start), today]
+    // Вычитаем календарные дни, а не миллисекунды (важно при смене летнего времени).
+    const start = new Date(`${today}T00:00:00Z`)
+    start.setUTCDate(start.getUTCDate() - Number(period) + 1)
+    return [start.toISOString().slice(0, 10), today]
   }
   return [today, today]
 }
@@ -163,7 +159,7 @@ export function TelemetrySummaryPage() {
           <span className="text-xs text-muted">с</span>
           <input type="date" aria-label="Начало периода" max={to} value={from} onChange={(e) => setDate('from', e.target.value)} className={dateInput} />
           <span className="ml-1 text-xs text-muted">по</span>
-          <input type="date" aria-label="Конец периода" min={from} max={isoDay(new Date(now))} value={to} onChange={(e) => setDate('to', e.target.value)} className={dateInput} />
+          <input type="date" aria-label="Конец периода" min={from} max={siteDayKey(now)} value={to} onChange={(e) => setDate('to', e.target.value)} className={dateInput} />
         </div>
         <span className="mx-1 hidden h-6 w-px bg-line lg:block" aria-hidden />
         <select aria-label="Цех" className={select(!!workshop)} value={workshop ?? ''} onChange={(e) => set({ workshop: e.target.value, equipment: null })}>

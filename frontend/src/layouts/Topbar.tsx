@@ -3,6 +3,7 @@ import { useMatches } from 'react-router'
 import { fmtDate } from '@/features/telemetry/format'
 import { useNow } from '@/features/telemetry/useNow'
 import { useTheme } from '@/shared/lib/theme'
+import { SITE_TIME_ZONE, siteTime } from '@/shared/lib/siteDateTime'
 import { IconButton } from '@/shared/ui/Button'
 import { SIDEBAR_ID } from './Sidebar'
 import { useSidebar } from './sidebarStore'
@@ -21,12 +22,8 @@ function useCrumb(): string {
   return last && isRouteHandle(last.handle) ? last.handle.crumb : ''
 }
 
-/** Часовой пояс браузера: «МСК» для Москвы, иначе «UTC+5» */
-function zoneLabel(at: number): string {
-  const hours = -new Date(at).getTimezoneOffset() / 60
-  if (hours === 3) return 'МСК'
-  return `UTC${hours >= 0 ? '+' : '−'}${Math.abs(hours)}`
-}
+/** Шапка показывает зону предприятия, а не часовой пояс компьютера. */
+const zoneLabel = SITE_TIME_ZONE === 'Europe/Moscow' ? 'МСК' : SITE_TIME_ZONE
 
 /** Часы — как в референсе телеметрии: «13:31:14 МСК · пт, 16.10.2026» */
 function Clock() {
@@ -34,10 +31,10 @@ function Clock() {
   return (
     <span className="hidden items-baseline gap-2 font-plex-mono tabular-nums sm:flex">
       <span className="text-[18px] text-text">
-        {new Date(now).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+        {siteTime(now, true)}
       </span>
       <span className="text-[13px] text-muted">
-        {zoneLabel(now)} · {fmtDate(now)}
+        {zoneLabel} · {fmtDate(now)}
       </span>
     </span>
   )

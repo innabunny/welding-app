@@ -1,6 +1,7 @@
 // Форматирование для экранов телеметрии. Общие числа — в shared/lib/format.
 
 import { formatNumber } from '@/shared/lib/format'
+import { siteDate, siteDayKey, siteTime } from '@/shared/lib/siteDateTime'
 
 const DASH = '—'
 
@@ -27,14 +28,7 @@ export function formatClock(seconds: number | null | undefined): string {
 
 /** Время суток «13:31» из ISO или миллисекунд */
 export function formatTime(value: string | number | null | undefined, withSeconds = false): string {
-  if (value === null || value === undefined || value === '') return DASH
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return DASH
-  return d.toLocaleTimeString('ru-RU', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: withSeconds ? '2-digit' : undefined,
-  })
+  return siteTime(value, withSeconds)
 }
 
 /** «24.10 13:31» — когда сеанс начался не сегодня, дата нужна */
@@ -42,9 +36,9 @@ export function formatStart(iso: string | null | undefined, now: number): string
   if (!iso) return DASH
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return DASH
-  const today = new Date(now).toDateString() === d.toDateString()
+  const today = siteDayKey(d) === siteDayKey(now)
   if (today) return formatTime(iso)
-  return `${d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })} ${formatTime(iso)}`
+  return `${siteDate(d, { day: '2-digit', month: '2-digit' })} ${formatTime(iso)}`
 }
 
 /** Секунды от момента до сейчас; null, если даты нет */
@@ -79,7 +73,7 @@ export function formatDay(iso: string | null | undefined, withTime = true): stri
   if (!iso) return DASH
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return DASH
-  const day = `${d.toLocaleDateString('ru-RU', { weekday: 'short' })}, ${d.toLocaleDateString('ru-RU')}`
+  const day = `${siteDate(d, { weekday: 'short' })}, ${siteDate(d)}`
   return withTime ? `${day} ${formatTime(iso)}` : day
 }
 
@@ -153,12 +147,10 @@ export const fmtTime = (seconds: number) => (seconds < 86_400 ? fmtHM(seconds) :
 
 /** «пт, 16.10» — подпись столбика по дням */
 export function fmtDayShort(iso: string): string {
-  const d = new Date(`${iso}T12:00:00`)
-  return `${d.toLocaleDateString('ru-RU', { weekday: 'short' })}, ${d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })}`
+  return `${siteDate(iso, { weekday: 'short' })}, ${siteDate(iso, { day: '2-digit', month: '2-digit' })}`
 }
 
 /** «пятница, 16.10.2026» или «пт, 16.10.2026» */
 export function fmtDate(value: string | number, long = false): string {
-  const d = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00`) : new Date(value)
-  return `${d.toLocaleDateString('ru-RU', { weekday: long ? 'long' : 'short' })}, ${d.toLocaleDateString('ru-RU')}`
+  return `${siteDate(value, { weekday: long ? 'long' : 'short' })}, ${siteDate(value)}`
 }

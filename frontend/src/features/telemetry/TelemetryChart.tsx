@@ -15,7 +15,8 @@ import { toNumber } from '@/shared/lib/format'
 import type { Deviation } from '@/shared/types/deviations'
 import type { ArcRun, PassPlan } from '@/shared/types/telemetry'
 import { isChartRow, passSpans, timeTicks, type ChartRow } from './chart'
-import { fmt1, fmtTol, formatTime } from './format'
+import { arcPauses } from './pauses'
+import { fmt1, fmtSpan, fmtTol, formatTime } from './format'
 import type { PlanIndex } from './plan'
 
 // цвета графика — токены портала: график следует светлой и тёмной теме
@@ -81,7 +82,7 @@ function RowTooltip({ row, arc, pass }: { row: ChartRow; arc: ArcRun | undefined
   )
 }
 
-function Legend({ hasDev, hasPlan }: { hasDev: boolean; hasPlan: boolean }) {
+function Legend({ hasDev, hasPlan, hasPauses }: { hasDev: boolean; hasPlan: boolean; hasPauses: boolean }) {
   return (
     <ul className="flex flex-wrap gap-x-5 gap-y-1.5 text-[14px] text-fg2">
       <li className="flex items-center gap-2">
@@ -106,7 +107,17 @@ function Legend({ hasDev, hasPlan }: { hasDev: boolean; hasPlan: boolean }) {
           Отклонение
         </li>
       )}
-      <li className="text-muted">Пропуск линии — пауза между проходами</li>
+      {hasPauses && (
+        <li className="flex items-center gap-2">
+          <span
+            aria-hidden
+            className="inline-block h-3 w-6 border-x border-dashed"
+            style={{ borderColor: $.fg2, backgroundColor: 'rgb(var(--c-text-2) / 0.08)' }}
+          />
+          Пауза между участками дуги
+        </li>
+      )}
+      <li className="text-muted">Разрыв линии также возможен при потере замеров</li>
     </ul>
   )
 }
@@ -128,6 +139,8 @@ interface Props {
 export function TelemetryChart({ rows, domain, arcs, plan, deviations, open }: Props) {
   const points = rows.filter((r) => r.i !== null)
   const lastT = points.at(-1)?.t ?? domain[1]
+  // Только интервалы между подтверждёнными ArcRun: провал связи не является паузой.
+  const pauses = arcPauses(arcs).filter((pause) => pause.to > domain[0] && pause.from < domain[1])
   const devs = deviations.filter((d) => d.parameter === 'ток' && d.actualValue !== null)
   const passes = arcs.map((a) => plan.passById(a.plannedPassId)).filter((p): p is PassPlan => p !== null)
 
@@ -167,7 +180,7 @@ export function TelemetryChart({ rows, domain, arcs, plan, deviations, open }: P
 
   return (
     <div className="flex flex-col gap-3">
-      <Legend hasDev={devs.length > 0} hasPlan={passes.length > 0} />
+      <Legend hasDev={devs.length > 0} hasPlan={passes.length > 0} hasPauses={pauses.length > 0} />
       <div className="h-[340px] w-full sm:h-[400px]" role="img" aria-label="График тока и напряжения за сеанс">
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={rows} margin={{ top: 26, right: 4, bottom: 4, left: 4 }}>
@@ -206,6 +219,52 @@ export function TelemetryChart({ rows, domain, arcs, plan, deviations, open }: P
               width={46}
               allowDataOverflow
             />
+
+            {/* Подтверждённые остановки дуги. Цвет нейтральный в обеих темах.
+                Ток/напряжение через эти интервалы по-прежнему не соединяем. */}
+            {pauses.map((pause) => (
+              <ReferenceArea
+                key={`pause-${pause.from}-${pause.to}`}
+                yAxisId="i"
+                x1={pause.from}
+                x2={pause.to}
+                fill={$.fg2}
+                fillOpacity={0.07}
+                stroke="none"
+                ifOverflow="hidden"
+                label={
+                  (pause.to - pause.from) / (domain[1] - domain[0]) >= 0.12
+                    ? {
+                        value: `Пауза · ${fmtSpan(pause.durationSeconds)}`,
+                        position: 'insideTop',
+                        fill: $.fg2,
+                        fontSize: 11,
+                        dy: 8,
+                      }
+                    : undefined
+                }
+              />
+            ))}
+            {pauses.flatMap((pause) => [
+              <ReferenceLine
+                key={`pause-start-${pause.from}`}
+                yAxisId="i"
+                x={pause.from}
+                stroke={$.fg2}
+                strokeOpacity={0.65}
+                strokeDasharray="3 4"
+                ifOverflow="hidden"
+              />,
+              <ReferenceLine
+                key={`pause-end-${pause.to}`}
+                yAxisId="i"
+                x={pause.to}
+                stroke={$.fg2}
+                strokeOpacity={0.65}
+                strokeDasharray="3 4"
+                ifOverflow="hidden"
+              />,
+            ])}
 
             {arcs.map((a) => {
               const p = plan.passById(a.plannedPassId)
@@ -335,6 +394,28 @@ export function TelemetryChart({ rows, domain, arcs, plan, deviations, open }: P
           </ComposedChart>
         </ResponsiveContainer>
       </div>
+      {pauses.length > 0 && (
+        <div className="flex flex-wrap items-start gap-x-3 gap-y-1.5 text-xs text-muted">
+          <span className="font-semibold">Паузы дуги:</span>
+          {pauses.slice(0, 3).map((pause) => (
+            <span key={`${pause.from}-${pause.to}`} className="tnum">
+              {formatTime(pause.from, true)}–{formatTime(pause.to, true)} · {fmtSpan(pause.durationSeconds)}
+            </span>
+          ))}
+          {pauses.length > 3 && (
+            <details className="min-w-0">
+              <summary className="cursor-pointer text-primary">Ещё {pauses.length - 3}</summary>
+              <ul className="mt-1 space-y-1">
+                {pauses.slice(3).map((pause) => (
+                  <li key={`${pause.from}-${pause.to}`} className="tnum">
+                    {formatTime(pause.from, true)}–{formatTime(pause.to, true)} · {fmtSpan(pause.durationSeconds)}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
     </div>
   )
 }

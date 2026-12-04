@@ -25,6 +25,7 @@ services:
       DB_USER: welding
       DB_PASSWORD: welding
       REDIS_HOST: redis
+      SITE_TIME_ZONE: "${SITE_TIME_ZONE:-Europe/Moscow}"
       # адрес ноутбука в цеховой сети — чтобы портал открывался с других
       # устройств. Задаётся в файле .env рядом с этим: PORTAL_HOST=192.168.1.10
       ALLOWED_HOSTS: "localhost,127.0.0.1,[::1],${PORTAL_HOST:-}"
@@ -50,6 +51,7 @@ services:
     environment:
       VITE_API_TARGET: http://backend:8000
       VITE_USE_POLLING: "1"
+      VITE_SITE_TIME_ZONE: "${SITE_TIME_ZONE:-Europe/Moscow}"
     volumes:
       - ./frontend:/app
       # node_modules остаются из образа: собранные под Linux, а не под macOS
@@ -114,6 +116,7 @@ services:
       CH_USER: welding
       CH_PASSWORD: welding
       DJANGO_SETTINGS_MODULE: config.settings
+      SITE_TIME_ZONE: "${SITE_TIME_ZONE:-Europe/Moscow}"
       REDIS_HOST: redis
       # опрос узлов по HTTP: 1 — включён. Узлы и адреса — из справочника
       # оборудования. Задаётся в .env: POLL_NODES=1

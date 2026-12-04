@@ -194,7 +194,7 @@ REST_FRAMEWORK = {
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = "Europe/Moscow"
+TIME_ZONE = os.environ.get("SITE_TIME_ZONE", "Europe/Moscow")
 
 USE_I18N = True
 

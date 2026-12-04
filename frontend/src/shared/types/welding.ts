@@ -162,6 +162,8 @@ export interface WeldingSession {
   modeDisplay: string
   operationRunId: number | null
   routeCodeRaw: string
+  /** ID сеанса от узла; нужен для безопасной привязки живых точек WebSocket. */
+  externalId: string | null
   startedAt: IsoDateTime
   finishedAt: IsoDateTime | null
   arcsCount: number

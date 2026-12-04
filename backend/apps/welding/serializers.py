@@ -433,7 +433,7 @@ class WeldingSessionSerializer(serializers.ModelSerializer):
             "equipment_id", "equipment_name",
             "welder_id", "welder_name",
             "mode", "mode_display",
-            "operation_run_id", "route_code_raw",
+            "operation_run_id", "route_code_raw", "external_id",
             "started_at", "finished_at",
             "arcs_count",
             "card_id", "card_no", "part_number", "serial_no",
@@ -441,7 +441,9 @@ class WeldingSessionSerializer(serializers.ModelSerializer):
             "pass_plan", "current_planned_pass_id",
             "welder_rank", "arc_seconds", "deviations_count", "current_pass",
         ]
-        read_only_fields = ["welder_name"]
+        # external_id генерирует измерительный узел; клиенту он нужен,
+        # чтобы соотносить WebSocket-показания с конкретным сеансом.
+        read_only_fields = ["welder_name", "external_id"]
 
     @staticmethod
     def _arc_seconds(arc, now) -> float:

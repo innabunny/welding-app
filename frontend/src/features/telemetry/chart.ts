@@ -2,6 +2,7 @@
 
 import { range, type Range } from './plan'
 import type { PassPlan } from '@/shared/types/telemetry'
+import { siteUtcOffsetMs } from '@/shared/lib/siteDateTime'
 
 /** Общее у точек сеанса и точек одного участка */
 export interface SamplePointLike {
@@ -102,10 +103,13 @@ export function timeTicks(from: number, to: number, target = 8): number[] {
   if (!(to > from)) return []
   const span = to - from
   const step = TICK_STEPS_MS.find((s) => span / s <= target) ?? 240 * MINUTE
-  // метки по местному времени: смещение пояса, чтобы 13:15 было ровно 13:15
-  const offset = new Date(from).getTimezoneOffset() * MINUTE
+  // Метки ровные по времени предприятия, независимо от часового пояса браузера.
+  // При смене часового пояса (DST) проверяем выравнивание каждого деления.
+  const offset = siteUtcOffsetMs(from)
   const ticks: number[] = []
-  for (let t = Math.ceil((from - offset) / step) * step + offset; t <= to; t += step) ticks.push(t)
+  for (let t = Math.ceil((from + offset) / step) * step - offset; t <= to; t += step) {
+    if ((t + siteUtcOffsetMs(t)) % step === 0) ticks.push(t)
+  }
   return ticks
 }
 

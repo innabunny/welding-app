@@ -39,7 +39,7 @@ export function SessionView({ session, post, socketStatus, now }: Props) {
       />
       <LivePanel post={post} arc={burning} socketStatus={socketStatus} now={now} />
       <SessionCard session={session} now={now} />
-      <SessionChartPanel session={session} arcs={arcList} plan={plan} deviations={devList} />
+      <SessionChartPanel session={session} arcs={arcList} plan={plan} deviations={devList} tick={post.tick} />
       <section aria-label="Участки дуги" className="flex flex-col gap-3">
         <h2 className="label text-[16px] text-fg">
           Участки дуги <span className="text-muted">· {arcList.length}</span>
