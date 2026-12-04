@@ -1,6 +1,6 @@
 import { AlignLeft, Plus, Search } from 'lucide-react'
-import { useDeferredValue, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useDeferredValue, useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router'
 import { canEditTechnology } from '@/features/auth/roles'
 import { emptyPart } from '@/features/parts/defaults'
 import { PartFormModal } from '@/features/parts/PartFormModal'
@@ -18,8 +18,13 @@ import { Table, Td, Th, Tr } from '@/shared/ui/Table'
 
 export function PartsPage() {
   const navigate = useNavigate()
+  const [urlParams] = useSearchParams()
+  const urlSearch = urlParams.get('search') ?? ''
   const canEdit = useSession((s) => canEditTechnology(s.user?.role))
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useState(urlSearch)
+  // Поиск из глобального окна передаём через URL; учитываем новые переходы,
+  // даже когда страница «Детали» уже открыта.
+  useEffect(() => setSearch(urlSearch), [urlSearch])
   const [active, setActive] = useState(false)
   const [withoutCards, setWithoutCards] = useState(false)
   const [editing, setEditing] = useState<Editing<PartWrite>>(null)

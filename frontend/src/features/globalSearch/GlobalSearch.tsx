@@ -44,7 +44,7 @@ export function GlobalSearch({ section }: { section: string }) {
           className="group flex h-10 w-full max-w-[650px] cursor-pointer items-center gap-3 rounded-control border border-border bg-surface-2 px-3 text-left text-muted transition-colors hover:border-primary/60 hover:bg-primary-soft focus-visible:outline-2 focus-visible:outline-primary"
         >
           <Search className="size-[18px] shrink-0 text-primary" aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate text-sm group-hover:text-text">
+          <span className="min-w-0 flex-1 truncate text-base group-hover:text-text">
             Поиск по порталу: технология, материал, деталь...
           </span>
           <kbd className="hidden shrink-0 rounded-tag border border-border bg-surface px-2 py-1 font-mono text-xs text-muted lg:block">

@@ -13,9 +13,14 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate } from 'react-router'
-import { fetchWeldingCards } from '@/shared/api/weldingCards'
+import { fetchModePreview, fetchWeldingCards } from '@/shared/api/weldingCards'
+import { fetchParts } from '@/shared/api/technology'
+import { fetchWeldList } from '@/shared/api/welding'
 import { paths } from '@/layouts/navigation'
-import { GlobalSearchResults } from './GlobalSearchResults'
+import { GlobalSearchResults, type GlobalSearchGroup } from './GlobalSearchResults'
+import { prepareGlobalSearchQuery } from './query'
+import { parseModeQuery } from './modeQuery'
+import { GlobalSearchModePreview } from './GlobalSearchModePreview'
 
 // Быстрые переходы уже работают. Поиск по остальным разделам добавим позднее.
 const QUICK_LINKS: { label: string; caption: string; path: string; icon: LucideIcon }[] = [
@@ -24,14 +29,14 @@ const QUICK_LINKS: { label: string; caption: string; path: string; icon: LucideI
   { label: 'Сварные швы', caption: 'Журнал производства', path: paths.welds, icon: Activity },
   { label: 'Телеметрия', caption: 'Показания оборудования', path: paths.telemetry, icon: Gauge },
 ]
-const EXAMPLES = ['TIG 12Х18Н10Т 8 мм', 'РИН', '12Х18Н10Т']
-const MAX_PREVIEW = 6
+const EXAMPLES = ['Подбери режим TIG для 12Х18Н10Т толщиной 8 мм', 'РИН', '12Х18Н10Т']
+const MAX_PREVIEW = 5
 
 interface Props { onClose: () => void }
 
 /**
  * Окно поиска доступно с любого экрана. Данные берём из имеющегося API
- * техкарт. Других источников и нейросетевого поиска здесь пока НЕТ.
+ * техкарт, деталей и сварных швов. Нейросетевого поиска здесь пока НЕТ.
  */
 export function GlobalSearchDialog({ onClose }: Props) {
   const navigate = useNavigate()
@@ -49,17 +54,88 @@ export function GlobalSearchDialog({ onClose }: Props) {
     return () => window.clearTimeout(timer)
   }, [trimmedQuery])
 
-  const cards = useQuery({
-    queryKey: ['global-search', 'cards', debouncedQuery],
-    queryFn: () => fetchWeldingCards({ search: debouncedQuery }),
-    enabled: debouncedQuery.length >= 2,
+  // Служебные слова не мешают поиску в существующих API.
+  // Марки, числовые значения и номера при этом НЕ изменяем.
+  const searchText = prepareGlobalSearchQuery(debouncedQuery)
+  const modeQuery = parseModeQuery(trimmedQuery)
+  const stableModeQuery = parseModeQuery(debouncedQuery)
+  const modeReady = Boolean(stableModeQuery?.process && stableModeQuery.material && stableModeQuery.thickness)
+  const enabled = !modeQuery && searchText.length >= 2 && canSearch
+  const mode = useQuery({
+    queryKey: ['global-search', 'mode-preview', stableModeQuery],
+    queryFn: () => fetchModePreview({
+      process: stableModeQuery?.process ?? '',
+      material: stableModeQuery?.material ?? '',
+      thickness: stableModeQuery?.thickness ?? '',
+    }),
+    enabled: Boolean(modeQuery) && trimmedQuery === debouncedQuery && modeReady,
     staleTime: 15_000,
     retry: 1,
   })
 
-  // Пока API не поддерживает пагинацию, выводим ограниченный превью-список.
-  const results = !canSearch || trimmedQuery !== debouncedQuery ? [] : (cards.data ?? []).slice(0, MAX_PREVIEW)
-  const searching = canSearch && (trimmedQuery !== debouncedQuery || cards.isPending)
+  const cards = useQuery({
+    queryKey: ['global-search', 'cards', searchText],
+    queryFn: () => fetchWeldingCards({ search: searchText }),
+    enabled,
+    staleTime: 15_000,
+    retry: 1,
+  })
+  const parts = useQuery({
+    queryKey: ['global-search', 'parts', searchText],
+    queryFn: () => fetchParts({ search: searchText }),
+    enabled,
+    staleTime: 15_000,
+    retry: 1,
+  })
+  const welds = useQuery({
+    queryKey: ['global-search', 'welds', searchText],
+    queryFn: () => fetchWeldList({ search: searchText }),
+    enabled,
+    staleTime: 15_000,
+    retry: 1,
+  })
+
+  // Каждая категория строится из фактических ответов API — никаких
+  // имитаций результатов. Открываем существующие страницы портала.
+  const groups: GlobalSearchGroup[] = [
+    {
+      key: 'cards', label: 'Технологические карты', total: cards.data?.length ?? 0,
+      items: (cards.data ?? []).slice(0, MAX_PREVIEW).map((card) => ({
+        key: `card:${card.id}`,
+        path: `${paths.cards}/${card.id}`,
+        title: `${card.cardNo || `Карта № ${card.id}`} · ред. ${card.revision}`,
+        subtitle: `${card.material1Marka || 'Материал не указан'} · ${card.seamThickness1 ? `${card.seamThickness1} мм` : 'толщина не указана'} · ${card.methodName || 'способ не указан'}`,
+        details: `${card.partNumber} · ${card.equipmentName || 'оборудование не указано'}`,
+      })),
+    },
+    {
+      key: 'parts', label: 'Детали', total: parts.data?.length ?? 0,
+      items: (parts.data ?? []).slice(0, MAX_PREVIEW).map((part) => ({
+        key: `part:${part.id}`,
+        path: `${paths.parts}?search=${encodeURIComponent(searchText)}`, // Открываем список деталей с поиском.
+        title: `${part.number} · ${part.name}`,
+        subtitle: `Швов: ${part.seamsCount} · операций: ${part.operationsCount}`,
+      })),
+    },
+    {
+      key: 'welds', label: 'Сварные швы', total: welds.data?.length ?? 0,
+      items: (welds.data ?? []).slice(0, MAX_PREVIEW).map((weld) => ({
+        key: `weld:${weld.id}`,
+        path: `${paths.welds}/${weld.id}`,
+        title: `${weld.partNumber} · шов ${weld.seamNumber}`,
+        subtitle: `Изделие № ${weld.serialNo} · ${weld.seamThickness1 ?? weld.seamThickness2 ?? '—'} мм`,
+        details: `Статус: ${{
+          in_work: 'В работе', done: 'Сварен', accepted: 'Принят', rejected: 'Забракован',
+        }[weld.status]}`,
+      })),
+    },
+  ]
+  const results = groups.flatMap((group) => group.items)
+  // Если ввод изменился, старый список не показываем как результат нового запроса.
+  const searching = canSearch && (
+    trimmedQuery !== debouncedQuery || (modeQuery ? (modeReady && mode.isPending) : (cards.isPending || parts.isPending || welds.isPending))
+  )
+  const hasError = cards.isError || parts.isError || welds.isError
 
   useEffect(() => {
     const oldOverflow = document.body.style.overflow
@@ -98,7 +174,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
   }
 
   function onInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
-    if (!results.length || searching) return
+    if (modeQuery || !results.length || searching) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setActiveIndex((index) => (index + 1) % results.length)
@@ -109,7 +185,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
       const selected = results[activeIndex]
       if (selected) {
         event.preventDefault()
-        goTo(`${paths.cards}/${selected.id}`)
+        goTo(selected.path)
       }
     }
   }
@@ -126,19 +202,19 @@ export function GlobalSearchDialog({ onClose }: Props) {
         aria-modal="true"
         aria-labelledby="global-search-title"
         onKeyDown={onDialogKeyDown}
-        className="h-fit w-full max-w-[740px] overflow-hidden rounded-card border border-border bg-surface text-text shadow-[0_24px_90px_rgba(0,0,0,0.24)]"
+        className="h-fit w-full max-w-[860px] overflow-hidden rounded-card border border-border bg-surface text-text shadow-[0_24px_90px_rgba(0,0,0,0.24)]"
       >
         <div className="border-b border-border bg-surface-2/50 px-4 pb-4 pt-4 sm:px-6 sm:pt-5">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
-              <div className="mb-1 flex items-center gap-2 text-xs font-semibold tracking-wide text-primary">
+              <div className="mb-1 flex items-center gap-2 text-sm font-semibold tracking-wide text-primary">
                 <Sparkles className="size-4" aria-hidden="true" />
                 ЕДИНЫЙ ПОИСК
               </div>
               <h2 id="global-search-title" className="text-lg font-semibold sm:text-xl">
                 Что нужно найти?
               </h2>
-              <p className="mt-1 text-sm text-muted">Ищите информацию, не покидая текущую страницу</p>
+              <p className="mt-1 text-base text-muted">Ищите информацию, не покидая текущую страницу</p>
             </div>
             <button
               type="button"
@@ -180,7 +256,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
         <div className="max-h-[55vh] min-h-44 overflow-y-auto px-4 py-4 sm:px-6">
           {!trimmedQuery && (
             <>
-              <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Быстрые переходы</h3>
+              <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Быстрые переходы</h3>
               <div className="grid gap-2 sm:grid-cols-2">
                 {QUICK_LINKS.map(({ label, caption, path, icon: Icon }) => (
                   <button
@@ -193,21 +269,21 @@ export function GlobalSearchDialog({ onClose }: Props) {
                       <Icon className="size-5" aria-hidden="true" />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm font-semibold text-text">{label}</span>
-                      <span className="block truncate text-xs text-muted">{caption}</span>
+                      <span className="block truncate text-base font-semibold text-text">{label}</span>
+                      <span className="block truncate text-base text-muted">{caption}</span>
                     </span>
                     <ArrowUpRight className="size-4 shrink-0 text-muted group-hover:text-primary" aria-hidden="true" />
                   </button>
                 ))}
               </div>
-              <h3 className="mb-2 mt-5 text-xs font-semibold uppercase tracking-wide text-muted">Примеры запросов</h3>
+              <h3 className="mb-2 mt-5 text-sm font-semibold uppercase tracking-wide text-muted">Примеры запросов</h3>
               <div className="flex flex-wrap gap-2">
                 {EXAMPLES.map((example) => (
                   <button
                     key={example}
                     type="button"
                     onClick={() => { setQuery(example); setActiveIndex(0); inputRef.current?.focus() }}
-                    className="cursor-pointer rounded-full border border-border bg-surface-2 px-3 py-1.5 text-sm text-text transition-colors hover:border-primary/50 hover:bg-primary-soft"
+                    className="cursor-pointer rounded-full border border-border bg-surface-2 px-3 py-1.5 text-base text-text transition-colors hover:border-primary/50 hover:bg-primary-soft"
                   >
                     {example}
                   </button>
@@ -217,38 +293,55 @@ export function GlobalSearchDialog({ onClose }: Props) {
           )}
 
           {trimmedQuery && !canSearch && (
-            <p className="py-10 text-center text-sm text-muted">Введите хотя бы два символа для поиска.</p>
+            <p className="py-10 text-center text-base text-muted">Введите хотя бы два символа для поиска.</p>
           )}
 
           {canSearch && searching && (
-            <div role="status" className="flex items-center justify-center gap-2 py-10 text-sm text-muted">
-              <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-              Ищем технологические карты…
+            <div role="status" className="flex items-center justify-center gap-2 py-10 text-base text-muted">
+              <LoaderCircle className="size-5 animate-spin" aria-hidden="true" />
+              {modeQuery ? 'Ищем параметры в технологических картах…' : 'Ищем карты, детали и сварные швы…'}
             </div>
           )}
 
-          {canSearch && !searching && cards.isError && (
-            <div role="alert" className="rounded-control border border-danger/30 bg-danger-soft p-4 text-sm text-danger">
-              Не удалось загрузить результаты.
-              <button type="button" className="ml-2 cursor-pointer font-semibold underline" onClick={() => void cards.refetch()}>
+          {canSearch && modeQuery && !searching && (
+            <GlobalSearchModePreview
+              query={modeQuery}
+              data={mode.data}
+              isLoading={mode.isPending && modeReady}
+              isError={mode.isError}
+              onOpenCard={goTo}
+            />
+          )}
+
+          {canSearch && !modeQuery && !searching && hasError && (
+            <div role="alert" className="mb-3 rounded-control border border-danger/30 bg-danger-soft p-4 text-sm text-danger">
+              Не удалось загрузить результаты из {cards.isError && parts.isError && welds.isError ? 'всех источников' : 'части источников'}.
+              <button
+                type="button"
+                className="ml-2 cursor-pointer font-semibold underline"
+                onClick={() => {
+                  if (cards.isError) void cards.refetch()
+                  if (parts.isError) void parts.refetch()
+                  if (welds.isError) void welds.refetch()
+                }}
+              >
                 Повторить
               </button>
             </div>
           )}
 
-          {canSearch && !searching && !cards.isError && (
+          {canSearch && !modeQuery && !searching && (!hasError || results.length > 0) && (
             <GlobalSearchResults
-              items={results}
-              total={cards.data?.length ?? 0}
+              groups={groups}
               activeIndex={activeIndex}
               onHover={setActiveIndex}
-              onSelect={(id) => goTo(`${paths.cards}/${id}`)}
+              onSelect={goTo}
             />
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface-2/40 px-4 py-3 text-xs text-muted sm:px-6">
-          <span>Сейчас подключён поиск по технологическим картам</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface-2/40 px-4 py-3 text-sm text-muted sm:px-6">
+          <span>Ищем в картах, деталях и сварных швах · нормативка пока не подключена</span>
           <span className="hidden items-center gap-2 sm:flex">
             <kbd className="rounded-tag border border-border px-1.5 py-0.5">↑↓</kbd> выбор
             <kbd className="rounded-tag border border-border px-1.5 py-0.5">Enter</kbd> открыть

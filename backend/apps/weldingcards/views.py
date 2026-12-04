@@ -2,7 +2,7 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from django.db.models import Avg, Count, Max, Min, Q
-from rest_framework import permissions, viewsets
+from rest_framework import permissions, status, viewsets
 from rest_framework.exceptions import ValidationError
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -229,6 +229,86 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(is_released=(released == "1"))
 
         return queryset
+
+    @action(detail=False, methods=["get"], url_path="mode-preview")
+    def mode_preview(self, request):
+        """Параметры проходов из одной реально существующей техкарты.
+
+        Это ориентир для анализа, а не утверждение режима к применению.
+        Материал и толщина должны совпадать на ОДНОЙ стороне шва.
+        """
+        process = request.query_params.get("process", "").strip().lower()
+        material = request.query_params.get("material", "").strip()
+        thickness_text = request.query_params.get("thickness", "").strip()
+        thickness = _thickness(thickness_text, "thickness")
+
+        if (
+            process not in WeldingMethod.Process.values
+            or not material
+            or len(material) > 100
+            or thickness is None
+            or thickness <= 0
+            or thickness > 1000
+        ):
+            return Response(
+                {"detail": "Укажите способ, марку материала и толщину в мм."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Не допускаем совпадения марки на одной стороне шва,
+        # а толщины — на другой. Для смешанных соединений это критично.
+        matching_position = _seam_matches(
+            material_mark=material, lo=thickness, hi=thickness,
+        )
+        qs = (
+            WeldingCard.objects.select_related("method", "equipment")
+            .prefetch_related("passes")
+            .filter(method__process=process)
+            .filter(matching_position)
+            .filter(
+                Q(passes__current_min__isnull=False)
+                | Q(passes__current_max__isnull=False)
+                | Q(passes__voltage_min__isnull=False)
+                | Q(passes__voltage_max__isnull=False)
+            )
+            .distinct()
+            .order_by("-is_released", "-updated_at", "-id")
+        )
+        count = qs.count()
+        card = qs.first()
+        if card is None:
+            return Response({"count": 0, "source": None, "passes": []})
+
+        passes = [
+            {
+                "no": weld_pass.no,
+                "current_min": weld_pass.current_min,
+                "current_max": weld_pass.current_max,
+                "voltage_min": weld_pass.voltage_min,
+                "voltage_max": weld_pass.voltage_max,
+                "speed_min": weld_pass.speed_min,
+                "speed_max": weld_pass.speed_max,
+                "wire_speed_min": weld_pass.wire_speed_min,
+                "wire_speed_max": weld_pass.wire_speed_max,
+                "gas_flow_min": weld_pass.gas_flow_min,
+                "gas_flow_max": weld_pass.gas_flow_max,
+            }
+            for weld_pass in sorted(card.passes.all(), key=lambda item: item.no)
+        ]
+        return Response({
+            "count": count,
+            "source": {
+                "id": card.id,
+                "card_no": card.card_no,
+                "revision": card.revision,
+                "is_released": card.is_released,
+                "method_name": card.method.name,
+                "equipment_name": card.equipment.name if card.equipment_id else "",
+                "material": material,
+                "thickness": str(thickness),
+            },
+            "passes": passes,
+        })
 
     @action(detail=False, methods=["get"])
     def similar(self, request):

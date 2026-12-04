@@ -52,3 +52,42 @@ export async function fetchSimilar({ method, material, thickness, tolerance }: S
   const { data } = await api.get<SimilarResponse>('/welding-cards/similar/', { params })
   return data
 }
+
+/** Только параметры по реальной карте из БД: не генерация чисел моделью. */
+export interface ModePreviewPass {
+  no: number
+  currentMin: string | number | null
+  currentMax: string | number | null
+  voltageMin: string | number | null
+  voltageMax: string | number | null
+  speedMin: string | number | null
+  speedMax: string | number | null
+  wireSpeedMin: string | number | null
+  wireSpeedMax: string | number | null
+  gasFlowMin: string | number | null
+  gasFlowMax: string | number | null
+}
+
+export interface ModePreviewResponse {
+  count: number
+  source: {
+    id: number
+    cardNo: string
+    revision: number
+    isReleased: boolean
+    methodName: string
+    equipmentName: string
+    material: string
+    thickness: string
+  } | null
+  passes: ModePreviewPass[]
+}
+
+export async function fetchModePreview(params: {
+  process: string
+  material: string
+  thickness: string
+}): Promise<ModePreviewResponse> {
+  const { data } = await api.get<ModePreviewResponse>('/welding-cards/mode-preview/', { params })
+  return data
+}

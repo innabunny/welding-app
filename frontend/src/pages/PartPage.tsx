@@ -102,6 +102,16 @@ export function PartPage() {
   if (part.isError) return <ErrorState error={part.error} onRetry={() => part.refetch()} />
 
   const p = part.data
+  // API детали обязан содержать вложенные массивы (список /parts/ их не отдаёт).
+  // Показываем ошибку вместо аварийного падения React, если версии разошлись.
+  if (!Array.isArray(p.operations) || !Array.isArray(p.seams)) {
+    return (
+      <ErrorState
+        error={new Error('Сервер вернул неполную карточку детали. Проверьте обновление бэкенда.')}
+        onRetry={() => part.refetch()}
+      />
+    )
+  }
   // операции — в порядке техпроцесса, а не по номеру
   const operations = [...p.operations].sort((a, b) => a.order - b.order || a.number.localeCompare(b.number, 'ru', { numeric: true }))
   const seams = [...p.seams].sort((a, b) => a.number.localeCompare(b.number, 'ru', { numeric: true }))

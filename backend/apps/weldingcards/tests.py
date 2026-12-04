@@ -23,7 +23,7 @@ from apps.methods.models import WeldingMethod
 from apps.technology.models import Operation, Part, SeamSpec
 from apps.technology.search import parse_query
 
-from .models import WeldingCard
+from .models import WeldPass, WeldingCard
 
 
 class SearchParserTests(APITestCase):
@@ -291,3 +291,100 @@ class WeldingCardSearchApiTests(APITestCase):
             with self.subTest(params=params):
                 response = self.client.get(reverse("welding-card-list"), params)
                 self.assertEqual(response.status_code, 400)
+
+
+class ModePreviewTests(APITestCase):
+    """Режимы строго из выбранной карты, без смешивания сторон шва."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = get_user_model().objects.create_user(
+            username="mode_preview_test", role="technologist"
+        )
+        cls.steel = Material.objects.create(marka="MODE-СТАЛЬ")
+        cls.titanium = Material.objects.create(marka="MODE-ТИТАН")
+        method = WeldingMethod.objects.create(
+            id="mode-tig", name="Тестовый TIG", process="tig"
+        )
+        part = Part.objects.create(number="MODE-01", name="Тест подбора")
+        seam = SeamSpec.objects.create(
+            part=part, number="1", material_1=cls.steel,
+            thickness_1=Decimal("8"),
+        )
+        operation = Operation.objects.create(part=part, seam=seam, number="010")
+        cls.card = WeldingCard.objects.create(
+            operation=operation, method=method, card_no="TEST-MODE", is_released=True,
+        )
+        WeldPass.objects.create(
+            card=cls.card, no=1,
+            current_min=Decimal("90"), current_max=Decimal("110"),
+            voltage_min=Decimal("11"), voltage_max=Decimal("13"),
+        )
+        # Ложное совпадение: нужная сталь только в позиции 1 (2 мм),
+        # а толщина 8 мм относится к другому материалу в позиции 2.
+        mixed_part = Part.objects.create(number="MODE-MIXED", name="Разнородный шов")
+        mixed_seam = SeamSpec.objects.create(
+            part=mixed_part, number="1",
+            material_1=cls.steel, thickness_1=Decimal("2"),
+            material_2=cls.titanium, thickness_2=Decimal("8"),
+        )
+        mixed_operation = Operation.objects.create(
+            part=mixed_part, seam=mixed_seam, number="010"
+        )
+        cls.mixed_card = WeldingCard.objects.create(
+            operation=mixed_operation, method=method, card_no="WRONG-SIDE",
+            is_released=True,
+        )
+        WeldPass.objects.create(
+            card=cls.mixed_card, no=1, current_min=Decimal("170"),
+        )
+
+    def setUp(self):
+        self.client.force_authenticate(user=self.user)
+
+    def search(self, **overrides):
+        params = {"process": "tig", "material": "MODE-СТАЛЬ", "thickness": "8"}
+        params.update(overrides)
+        return self.client.get(reverse("welding-card-mode-preview"), params)
+
+    def test_returns_exact_pass_parameters_and_source(self):
+        response = self.search()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["source"]["id"], self.card.pk)
+        self.assertEqual(response.data["count"], 1)
+        self.assertTrue(response.data["source"]["is_released"])
+        self.assertEqual(response.data["passes"][0]["current_min"], Decimal("90"))
+        self.assertEqual(response.data["passes"][0]["voltage_max"], Decimal("13"))
+
+    def test_thickness_does_not_silently_expand(self):
+        response = self.search(thickness="10")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["source"])
+
+    def test_another_material_is_not_substituted(self):
+        response = self.search(material="MODE-НЕИЗВЕСТНЫЙ")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["source"])
+
+    def test_material_and_thickness_must_be_on_same_side(self):
+        response = self.search(thickness="2")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["source"]["id"], self.mixed_card.pk)
+        response = self.search(material="MODE-ТИТАН", thickness="8")
+        self.assertEqual(response.data["source"]["id"], self.mixed_card.pk)
+        # Проверка точного запроса на сталь 8 мм — смешанная карта исключена.
+        response = self.search()
+        self.assertEqual(response.data["count"], 1)
+        self.assertNotEqual(response.data["source"]["id"], self.mixed_card.pk)
+
+    def test_invalid_input_rejected(self):
+        for thickness in ("нет", "NaN", "Infinity", "-1"):
+            with self.subTest(thickness=thickness):
+                self.assertEqual(self.search(thickness=thickness).status_code, 400)
+
+    def test_draft_is_marked_as_not_released(self):
+        self.card.is_released = False
+        self.card.save(update_fields=["is_released"])
+        response = self.search()
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["source"]["is_released"])
