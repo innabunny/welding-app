@@ -17,6 +17,30 @@ from .serializers import WeldingCardListSerializer, WeldingCardSerializer
 # и расширяется со способа на весь процесс
 MIN_CARDS = 3
 
+# Международные обозначения процессов сварки, которые пользователь может
+# ввести вместо русского названия из нашего справочника.
+#
+# Важно: значения справа — это WeldingMethod.process (ГРУППА способов),
+# а НЕ идентификатор конкретного способа. Например, TIG включает и ручную,
+# и механизированную сварку неплавящимся электродом. После ввода TIG
+# поиск покажет карты всей группы, а пользователь сможет выбрать точный
+# способ из русскоязычных подсказок интерфейса.
+#
+# MIG, MAG и GMAW относятся здесь к общей группе «плавящийся электрод
+# в защитном газе». Модель пока не различает инертный и активный газ
+# на уровне process; поиск по MAG НЕ подтверждает, что применялся
+# именно активный защитный газ. Этот параметр надо проверять в техкарте.
+#
+# Не добавляем MMA/SMAW и другие отсутствующие в справочнике процессы:
+# нельзя выдавать другую технологию за совпадение.
+PROCESS_SEARCH_ALIASES: dict[str, str] = {
+    "tig": "tig", "wig": "tig", "gtaw": "tig",
+    "mig": "mig", "mag": "mig", "gmaw": "mig", "mig/mag": "mig",
+    "paw": "plasma", "plasma": "plasma",
+    "ebw": "ebw",
+    "lbw": "laser",
+}
+
 
 def _dec(value):
     """Строка из query-параметра в Decimal. None, если не число."""
@@ -180,6 +204,13 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
                 value for value, label in WeldingMethod.Process.choices
                 if word.casefold() in label.casefold()
             ]
+            # Короткие международные обозначения распознаём только
+            # как отдельные слова: TIG — это группа процесса, а не
+            # случайное сочетание букв внутри номера детали или марки.
+            alias_process = PROCESS_SEARCH_ALIASES.get(word.casefold())
+            if alias_process is not None and alias_process not in matched_processes:
+                matched_processes.append(alias_process)
+
             if matched_processes:
                 text_match |= Q(method__process__in=matched_processes)
 

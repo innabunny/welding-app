@@ -1,13 +1,9 @@
 import {
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   FileText,
-  Flame,
-  Layers3,
   Plus,
   Search,
-  X,
 } from 'lucide-react';
 import { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router';
@@ -18,34 +14,19 @@ import {
 import { useMaterials } from '@/features/materials/queries';
 import { CardTable } from '@/features/weldingCards/CardTable';
 import { useParts, useWeldingCards } from '@/features/weldingCards/queries';
-import { processLabels } from '@/shared/config/processes';
 import { plural } from '@/shared/lib/format';
 import type { WeldingCardFilters } from '@/shared/types/weldingCards';
 import type { Material } from '@/shared/types/materials';
 import { Button } from '@/shared/ui/Button';
 import { Card } from '@/shared/ui/Card';
-import { DecimalInput } from '@/shared/ui/DecimalInput';
-import { Input, Select } from '@/shared/ui/Form';
+import { Input } from '@/shared/ui/Form';
 import { EmptyState, ErrorState, SkeletonRows } from '@/shared/ui/States';
-
-// Стили выбранных фильтров.
-const selectedChipClass = `
-  group inline-flex max-w-full cursor-pointer items-center gap-2
-  rounded-full border border-primary/25 bg-primary-soft
-  px-3 py-1.5 text-sm text-text
-  transition-colors duration-150
-  hover:border-primary/50 hover:bg-surface-2
-  focus-visible:outline-2 focus-visible:outline-offset-2
-  focus-visible:outline-primary
-`;
-
-// Стили информационных чипов.
-// Они только показывают распознанные параметры и не являются кнопками.
-const recognizedChipClass = `
-  inline-flex max-w-full items-center gap-2
-  rounded-full border border-border bg-surface-2
-  px-3 py-1.5 text-sm text-text
-`;
+import {
+  SearchSuggestions,
+  type SearchSuggestion,
+} from '@/features/weldingCards/search/SearchSuggestions';
+import { SearchChips } from '@/features/weldingCards/search/SearchChips';
+import { AdvancedFilters } from '@/features/weldingCards/search/AdvancedFilters';
 
 const emptyFilters: WeldingCardFilters = {
   search: '',
@@ -57,6 +38,25 @@ const emptyFilters: WeldingCardFilters = {
   thicknessFrom: '',
   thicknessTo: '',
   released: '',
+};
+
+// Международные обозначения процессов сварки.
+// Ключ — то, что вводит пользователь.
+const PROCESS_SEARCH_ALIASES: Record<string, string> = {
+  tig: 'tig',
+  wig: 'tig',
+  gtaw: 'tig',
+
+  mig: 'mig',
+  mag: 'mig',
+  gmaw: 'mig',
+  'mig/mag': 'mig',
+
+  paw: 'plasma',
+  plasma: 'plasma',
+
+  ebw: 'ebw',
+  lbw: 'laser',
 };
 
 // Нормализуем внешне одинаковые латинские и кириллические буквы.
@@ -173,14 +173,6 @@ function parseSearchQuery(
   return parsed;
 }
 
-// Подсказка выбирает точную запись из справочника, а не только её текст.
-// Для поиска по мере ввода саму строку можно оставить незавершённой («12Х»).
-type SearchSuggestion = {
-  kind: 'material' | 'method' | 'part';
-  id: string;
-  label: string;
-};
-
 export function CardsPage() {
   const navigate = useNavigate();
   const [filters, setFilters] = useState<WeldingCardFilters>(emptyFilters);
@@ -217,6 +209,9 @@ export function CardsPage() {
 
     const queryMark = markaKey(query);
     const queryText = query.toLocaleLowerCase('ru-RU');
+    // Проверяем, не ввёл ли пользователь международное
+    // обозначение процесса, например TIG или GTAW.
+    const aliasProcess = PROCESS_SEARCH_ALIASES[queryText];
 
     const materialItems: SearchSuggestion[] = (materials.data ?? [])
       .filter((material) => markaKey(material.marka).includes(queryMark))
@@ -227,13 +222,20 @@ export function CardsPage() {
       }));
 
     const methodItems: SearchSuggestion[] = (methods.data ?? [])
-      .filter(
-        (method) =>
-          method.isActive &&
-          `${method.designation} ${method.name}`
-            .toLocaleLowerCase('ru-RU')
-            .includes(queryText),
-      )
+      .filter((method) => {
+        if (!method.isActive) return false;
+
+        // Обычный поиск по русскому названию и обозначению.
+        const matchesName = `${method.designation} ${method.name}`
+          .toLocaleLowerCase('ru-RU')
+          .includes(queryText);
+
+        // Поиск по международному обозначению процесса.
+        const matchesAlias =
+          aliasProcess !== undefined && method.process === aliasProcess;
+
+        return matchesName || matchesAlias;
+      })
       .map((method) => ({
         kind: 'method',
         id: method.id,
@@ -257,7 +259,7 @@ export function CardsPage() {
     // Не превращаем раскрывающееся меню в большой второй каталог.
     return [
       ...materialItems.slice(0, 4),
-      ...methodItems.slice(0, 3),
+      ...methodItems.slice(0, 4),
       ...partItems.slice(0, 3),
     ].slice(0, 8);
   }, [filters.search, materials.data, methods.data, parts.data]);
@@ -289,7 +291,6 @@ export function CardsPage() {
     () => parseSearchQuery(filters.search, materials.data),
     [filters.search, materials.data],
   );
-  const hasChips = parsedChips.material || parsedChips.thickness;
 
   let body;
   if (list.isPending) body = <SkeletonRows rows={6} />;
@@ -387,210 +388,31 @@ export function CardsPage() {
                 помогают выбрать ТОЧНЫЙ материал/способ/деталь из справочника.
                 Все строки здесь — реальные записи справочников. */}
             {suggestionsOpen && suggestions.length > 0 && (
-              <div
-                id="welding-card-search-suggestions"
-                role="listbox"
-                aria-label="Подсказки для поиска"
-                className="
-      absolute inset-x-0 top-full z-30 mt-2
-      max-h-80 overflow-y-auto
-      rounded-card border border-border
-      bg-surface text-text shadow-card
-    "
-              >
-                {/* Заголовок списка подсказок */}
-                <div
-                  role="presentation"
-                  className="
-        flex items-center justify-between
-        border-b border-border
-        bg-surface-2/50 px-4 py-2.5
-      "
-                >
-                  <span className="text-xs font-semibold text-muted">
-                    Подходящие варианты
-                  </span>
-
-                  <span className="text-xs text-muted">
-                    {suggestions.length}
-                  </span>
-                </div>
-
-                {/* Варианты из справочников */}
-                <div className="p-1.5">
-                  {suggestions.map((suggestion) => {
-                    // Для каждой категории выбираем свою иконку.
-                    const Icon =
-                      suggestion.kind === 'material'
-                        ? Layers3
-                        : suggestion.kind === 'method'
-                          ? Flame
-                          : FileText;
-
-                    // Подпись категории под названием записи.
-                    const typeLabel =
-                      suggestion.kind === 'material'
-                        ? 'Материал'
-                        : suggestion.kind === 'method'
-                          ? 'Способ сварки'
-                          : 'Деталь';
-
-                    return (
-                      <button
-                        key={`${suggestion.kind}-${suggestion.id}`}
-                        type="button"
-                        role="option"
-                        aria-selected={false}
-                        onClick={() => selectSuggestion(suggestion)}
-                        className="
-              group flex w-full cursor-pointer
-              items-center gap-3
-              rounded-control px-3 py-2.5
-              text-left
-              transition-colors duration-150
-              hover:bg-primary-soft
-              focus-visible:bg-primary-soft
-              focus-visible:outline-2
-              focus-visible:outline-primary
-            "
-                      >
-                        {/* Иконка в цветной подложке */}
-                        <span
-                          className="
-                flex size-9 shrink-0
-                items-center justify-center
-                rounded-control bg-primary-soft
-                text-primary
-              "
-                        >
-                          <Icon className="size-4" aria-hidden="true" />
-                        </span>
-
-                        {/* Название и категория */}
-                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="break-words text-sm font-medium text-text">
-                            {suggestion.label}
-                          </span>
-
-                          <span className="text-xs text-muted">
-                            {typeLabel}
-                          </span>
-                        </span>
-
-                        {/* Стрелка появляется при наведении */}
-                        <ChevronRight
-                          aria-hidden="true"
-                          className="
-                size-4 shrink-0 text-primary
-                opacity-0 transition-opacity
-                group-hover:opacity-100
-                group-focus-visible:opacity-100
-              "
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <SearchSuggestions
+                suggestions={suggestions}
+                onSelect={selectSuggestion}
+              />
             )}
           </div>
 
           {/* После выбора подсказки её видно даже при закрытых
               расширенных фильтрах, и можно убрать одной кнопкой. */}
           {/* Выбранные фильтры — каждый можно удалить отдельно */}
-          {(selectedMaterial || selectedMethod || selectedPart) && (
-            <div className="flex flex-wrap items-end gap-2">
-              <span className="mr-1 text-md font-medium text-muted">
-                Выбрано:
-              </span>
-
-              {/* Материал */}
-              {selectedMaterial && (
-                <button
-                  type="button"
-                  onClick={() => set({ material: '' })}
-                  className={selectedChipClass}
-                  aria-label={`Убрать материал ${selectedMaterial.marka}`}
-                >
-                  <span className="shrink-0 text-xs text-muted">Материал</span>
-
-                  <span className="min-w-0 break-words font-medium">
-                    {selectedMaterial.marka}
-                  </span>
-
-                  <X
-                    className="size-3.5 shrink-0 text-muted transition-colors group-hover:text-danger"
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-
-              {/* Способ сварки */}
-              {selectedMethod && (
-                <button
-                  type="button"
-                  onClick={() => set({ method: '' })}
-                  className={selectedChipClass}
-                  aria-label={`Убрать способ ${selectedMethod.name}`}
-                >
-                  <span className="shrink-0 text-xs text-muted">Способ</span>
-
-                  <span className="min-w-0 break-words font-medium">
-                    {selectedMethod.name}
-                  </span>
-
-                  <X
-                    className="size-3.5 shrink-0 text-muted transition-colors group-hover:text-danger"
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-
-              {/* Деталь */}
-              {selectedPart && (
-                <button
-                  type="button"
-                  onClick={() => set({ part: '' })}
-                  className={selectedChipClass}
-                  aria-label={`Убрать деталь ${selectedPart.number}`}
-                >
-                  <span className="shrink-0 text-xs text-muted">Деталь</span>
-
-                  <span className="min-w-0 break-words font-medium">
-                    {selectedPart.number}
-                  </span>
-
-                  <X
-                    className="size-3.5 shrink-0 text-muted transition-colors group-hover:text-danger"
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Чипы распознанных параметров */}
-          {hasChips && (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="text-muted">Распознано:</span>
-              {parsedChips.material && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-blue-700 ring-1 ring-inset ring-blue-600/20">
-                  Материал: {parsedChips.material}
-                </span>
-              )}
-              {parsedChips.thickness && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-green-50 px-2.5 py-0.5 text-green-700 ring-1 ring-inset ring-green-600/20">
-                  Толщина: {parsedChips.thickness}
-                </span>
-              )}
-            </div>
-          )}
+          <SearchChips
+            selectedMaterial={selectedMaterial}
+            selectedMethod={selectedMethod}
+            selectedPart={selectedPart}
+            recognized={parsedChips}
+            onClearMaterial={() => set({ material: '' })}
+            onClearMethod={() => set({ method: '' })}
+            onClearPart={() => set({ part: '' })}
+          />
 
           {/* Кнопка расширения фильтров */}
           <button
             type="button"
             onClick={() => setShowAdvanced(!showAdvanced)}
-            className="flex items-center gap-1 text-sm font-medium text-blue-600 hover:text-blue-700 transition-colors"
+            className="flex cursor-pointer items-center gap-1 text-sm font-medium text-primary transition-colors hover:text-primary-hover"
           >
             {showAdvanced ? (
               <ChevronUp className="size-4" />
@@ -603,125 +425,18 @@ export function CardsPage() {
           </button>
         </div>
 
-        {/* === РАСШИРЕННЫЕ ФИЛЬТРЫ (Сворачиваемые) === */}
+        {/* === РАСШИРЕННЫЕ ФИЛЬТРЫ === */}
         {showAdvanced && (
-          <div className="mb-4 grid gap-3 border-t border-gray-100 pt-4 sm:grid-cols-2 lg:grid-cols-4 animate-in fade-in slide-in-from-top-2 duration-200">
-            <Select
-              aria-label="Деталь"
-              value={filters.part}
-              onChange={(e) => set({ part: e.target.value })}
-            >
-              <option value="">Все детали</option>
-              {parts.data?.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.number} — {p.name}
-                </option>
-              ))}
-            </Select>
-
-            <Select
-              aria-label="Статус"
-              value={filters.released}
-              onChange={(e) =>
-                set({
-                  released: e.target.value as WeldingCardFilters['released'],
-                })
-              }
-            >
-              <option value="">Выпущенные и черновики</option>
-              <option value="1">Только выпущенные</option>
-              <option value="0">Только черновики</option>
-            </Select>
-
-            <Select
-              aria-label="Процесс"
-              value={filters.process}
-              onChange={(e) => set({ process: e.target.value })}
-            >
-              <option value="">Все процессы</option>
-              {Object.entries(processLabels).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </Select>
-
-            <Select
-              aria-label="Способ сварки"
-              value={filters.method}
-              onChange={(e) => set({ method: e.target.value })}
-            >
-              <option value="">Все способы</option>
-              {methods.data
-                ?.filter(
-                  (m) => !filters.process || m.process === filters.process,
-                )
-                .map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.designation ? `${m.designation} — ${m.name}` : m.name}
-                  </option>
-                ))}
-            </Select>
-
-            <Select
-              aria-label="Оборудование"
-              value={filters.equipment}
-              onChange={(e) => set({ equipment: e.target.value })}
-            >
-              <option value="">Всё оборудование</option>
-              {equipment.data?.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.name}
-                </option>
-              ))}
-            </Select>
-
-            <Select
-              aria-label="Материал"
-              value={filters.material}
-              onChange={(e) => set({ material: e.target.value })}
-            >
-              <option value="">Все материалы</option>
-              {materials.data?.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.marka}
-                </option>
-              ))}
-            </Select>
-
-            <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5 sm:col-span-2 lg:col-span-1">
-              <span className="text-xs text-muted">Толщина</span>
-              <DecimalInput
-                aria-label="Толщина от, мм"
-                placeholder="от"
-                digits={7}
-                places={2}
-                value={filters.thicknessFrom || null}
-                onChange={(v) => set({ thicknessFrom: v ?? '' })}
-              />
-              <span aria-hidden className="text-muted">
-                –
-              </span>
-              <DecimalInput
-                aria-label="Толщина до, мм"
-                placeholder="до"
-                digits={7}
-                places={2}
-                value={filters.thicknessTo || null}
-                onChange={(v) => set({ thicknessTo: v ?? '' })}
-              />
-            </div>
-
-            {filtered && (
-              <Button
-                variant="ghost"
-                onClick={() => setFilters(emptyFilters)}
-                className="flex cursor-pointer items-center justify-center gap-2 justify-self-start text-red-600 hover:bg-red-50 hover:text-red-700 uppercase"
-              >
-                Сбросить фильтры <X className="size-4 shrink-0 mb-1" />
-              </Button>
-            )}
-          </div>
+          <AdvancedFilters
+            filters={filters}
+            parts={parts.data ?? []}
+            methods={methods.data ?? []}
+            equipment={equipment.data ?? []}
+            materials={materials.data ?? []}
+            hasActiveFilters={filtered}
+            onChange={set}
+            onReset={() => setFilters(emptyFilters)}
+          />
         )}
 
         {body}

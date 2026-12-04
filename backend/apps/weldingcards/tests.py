@@ -197,6 +197,44 @@ class WeldingCardSearchApiTests(APITestCase):
         self.assertEqual(self.cards(search="ручная 12Х 8 мм"),
                          {self.steel_8.id, self.steel_2_8.id})
 
+    def test_tig_international_aliases(self):
+        """TIG, WIG и GTAW — синонимы группы процесса, не конкретного РИН."""
+        tig_cards = {
+            self.steel_8.id, self.steel_2_8.id, self.mixed.id, self.vns_card.id,
+        }
+        for alias in ("TIG", "tig", "WiG", "GTAW"):
+            with self.subTest(alias=alias):
+                self.assertEqual(self.cards(search=alias), tig_cards)
+
+    def test_international_alias_with_material_thickness(self):
+        """Английское обозначение совмещается с маркой и толщиной."""
+        self.assertEqual(
+            self.cards(search="TIG 12Х18Н10Т 8 мм"),
+            {self.steel_8.id, self.steel_2_8.id},
+        )
+        self.assertEqual(
+            self.cards(search="GTAW 12X18H10T 8 mm"),
+            {self.steel_8.id, self.steel_2_8.id},
+        )
+
+    def test_mig_family_aliases(self):
+        """MAG здесь ищет общую группу процесса, а не вид защитного газа."""
+        for alias in ("MIG", "mag", "GMAW", "MIG/MAG"):
+            with self.subTest(alias=alias):
+                self.assertEqual(self.cards(search=alias), {self.titanium_4.id})
+
+    def test_alias_respects_advanced_method_filters(self):
+        """Свободный поиск не отменяет точный выбор способа в фильтре."""
+        self.assertEqual(
+            self.cards(search="TIG", method=self.tig.id, released="1"),
+            {self.steel_8.id},
+        )
+        self.assertEqual(self.cards(search="TIG", method=self.mig.id), set())
+
+    def test_alias_not_a_substring_of_arbitrary_word(self):
+        """Слово с вкраплением TIG не распознаётся как процесс."""
+        self.assertEqual(self.cards(search="NOTIG123"), set())
+
     def test_thickness_word_does_not_block_results(self):
         self.assertEqual(self.cards(search="толщина от 4 до 8 мм"),
                          {self.steel_8.id, self.steel_2_8.id, self.titanium_4.id,
