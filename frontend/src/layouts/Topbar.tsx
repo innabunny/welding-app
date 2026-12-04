@@ -1,5 +1,6 @@
 import { Moon, PanelLeftClose, PanelLeftOpen, Sun } from 'lucide-react'
 import { useMatches } from 'react-router'
+import { GlobalSearch } from '@/features/globalSearch/GlobalSearch'
 import { fmtDate } from '@/features/telemetry/format'
 import { useNow } from '@/features/telemetry/useNow'
 import { useTheme } from '@/shared/lib/theme'
@@ -40,7 +41,7 @@ function Clock() {
   )
 }
 
-/** Шапка портала — одна на все разделы: название, раздел, часы, тема */
+/** Шапка: переключатель меню, глобальный поиск, часы и тема. */
 export function Topbar() {
   const crumb = useCrumb()
   const { theme, toggle } = useTheme()
@@ -48,8 +49,8 @@ export function Topbar() {
   const { hidden: sidebarHidden, toggle: toggleSidebar } = useSidebar()
 
   return (
-    <header className="sticky top-[env(safe-area-inset-top,0px)] z-10 flex h-topbar items-center justify-between gap-4 border-b border-border bg-surface/95 px-4 backdrop-blur md:px-7">
-      <div className="flex min-w-0 items-center gap-3">
+    <header className="sticky top-[env(safe-area-inset-top,0px)] z-10 flex h-topbar items-center gap-3 border-b border-border bg-surface/95 px-4 backdrop-blur md:px-7">
+      <div className="flex shrink-0 items-center">
         <IconButton
           label={sidebarHidden ? 'Показать меню' : 'Скрыть меню'}
           aria-expanded={!sidebarHidden}
@@ -59,19 +60,10 @@ export function Topbar() {
         >
           {sidebarHidden ? <PanelLeftOpen strokeWidth={1.8} /> : <PanelLeftClose strokeWidth={1.8} />}
         </IconButton>
-        <span className="truncate font-cond text-[20px] font-semibold uppercase tracking-[0.06em] text-text">
-          Сварочное производство
-        </span>
-        {/* раздел — мелко рядом, чтобы было понятно, где находишься */}
-        {crumb && (
-          <span className="hidden min-w-0 items-center gap-3 truncate text-sm text-muted lg:flex">
-            <span className="h-5 w-px shrink-0 bg-border" aria-hidden />
-            {crumb}
-          </span>
-        )}
       </div>
+      <GlobalSearch section={crumb} />
       <div className="flex shrink-0 items-center gap-4">
-        <Clock />
+        <div className="hidden lg:block"><Clock /></div>
         <button
           type="button"
           onClick={toggle}

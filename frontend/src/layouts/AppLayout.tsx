@@ -13,6 +13,8 @@ export function AppLayout() {
   const sidebarHidden = useSidebar((s) => s.hidden)
   // телеметрия оформлена по референсу заказчика: тёмная, своя палитра и шрифты
   const telemetry = location.pathname.startsWith(paths.telemetry)
+  // Широкая таблица карт: не ограничиваем рабочую область общим max-w-content.
+  const cardsList = location.pathname === paths.cards
 
   if (!token) {
     const next = encodeURIComponent(location.pathname + location.search)
@@ -29,7 +31,12 @@ export function AppLayout() {
       <Sidebar hidden={sidebarHidden} />
       <main className={cn('min-w-0', telemetry && 'tm')}>
         <Topbar />
-        <div className="mx-auto max-w-content px-4 pb-10 pt-5 md:px-7 md:pb-12 md:pt-[26px]">
+        <div
+          className={cn(
+            'mx-auto w-full px-4 pb-10 pt-5 md:px-7 md:pb-12 md:pt-[26px]',
+            !cardsList && 'max-w-content',
+          )}
+        >
           <Outlet />
         </div>
       </main>

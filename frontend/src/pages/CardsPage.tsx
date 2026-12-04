@@ -13,6 +13,7 @@ import {
 } from '@/features/equipment/queries';
 import { useMaterials } from '@/features/materials/queries';
 import { CardTable } from '@/features/weldingCards/CardTable';
+import { CardResultsPanel } from '@/features/weldingCards/search/CardResultsPanel';
 import { useParts, useWeldingCards } from '@/features/weldingCards/queries';
 import { plural } from '@/shared/lib/format';
 import type { WeldingCardFilters } from '@/shared/types/weldingCards';
@@ -190,6 +191,20 @@ export function CardsPage() {
 
   const list = useWeldingCards(debouncedFilters);
 
+  // React Query может ещё получать новые данные или ждать debounce.
+  // Индикатор показываем с задержкой, чтобы быстрые запросы не мигали.
+  const resultsUpdating = filters !== debouncedFilters || list.isFetching;
+  const [showResultsLoader, setShowResultsLoader] = useState(false);
+  useEffect(() => {
+    if (!resultsUpdating) {
+      setShowResultsLoader(false);
+      return;
+    }
+
+    const timer = window.setTimeout(() => setShowResultsLoader(true), 350);
+    return () => window.clearTimeout(timer);
+  }, [resultsUpdating]);
+
   const parts = useParts();
   const methods = useWeldingMethods();
   const equipment = useEquipmentList({});
@@ -333,11 +348,6 @@ export function CardsPage() {
               ? `${list.data.length} ${plural(list.data.length, ['карта', 'карты', 'карт'])}${filtered ? ' по фильтру' : ''}`
               : 'Режимы сварки по операциям'}
           </p>
-          {filters.search !== debouncedFilters.search && (
-            <p className="mt-1 text-xs text-muted" role="status">
-              Поиск…
-            </p>
-          )}
         </div>
         <Button icon={<Plus />} onClick={newCard}>
           Новая карта
@@ -439,7 +449,14 @@ export function CardsPage() {
           />
         )}
 
-        {body}
+        {/* Постоянная высота списка: число найденных карт не двигает страницу. */}
+        <CardResultsPanel
+          isLoading={showResultsLoader}
+          isBusy={resultsUpdating}
+          centered={list.isError || (!list.isPending && list.data?.length === 0)}
+        >
+          {body}
+        </CardResultsPanel>
       </Card>
     </>
   );

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchOperation, fetchOperations, fetchParts, fetchSeam } from '@/shared/api/technology'
 import {
   fetchSimilar,
@@ -19,7 +19,13 @@ export const cardKeys = {
 const LOOKUP_STALE = 5 * 60_000
 
 export const useWeldingCards = (filters: WeldingCardFilters) =>
-  useQuery({ queryKey: cardKeys.list(filters), queryFn: () => fetchWeldingCards(filters) })
+  useQuery({
+    queryKey: cardKeys.list(filters),
+    queryFn: () => fetchWeldingCards(filters),
+    // Пока ищем по новому запросу, таблица не исчезает и не схлопывается.
+    // Фон блокируется оверлеем в CardResultsPanel до получения ответа.
+    placeholderData: keepPreviousData,
+  })
 
 export const useWeldingCard = (id: number | null) =>
   useQuery({
