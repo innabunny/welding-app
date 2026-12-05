@@ -279,13 +279,21 @@ export function GlobalSearchDialog({ onClose }: Props) {
           )}
 
           {canSearch && modeQuery && !searching && (
-            <GlobalSearchModePreview
-              query={modeQuery}
-              data={mode.data}
-              isLoading={mode.isPending && modeReady}
-              isError={mode.isError}
-              onOpenCard={goTo}
-            />
+            <div className="space-y-3">
+              {modeQuery.processAssumed && (
+                <p className="rounded-control border border-border bg-surface-2/60 p-3 text-sm text-muted">
+                  По слову «неплавящимся» предварительно определили TIG.
+                  Если речь о плазменной сварке, уточните способ в запросе.
+                </p>
+              )}
+              <GlobalSearchModePreview
+                query={modeQuery}
+                data={mode.data}
+                isLoading={mode.isPending && modeReady}
+                isError={mode.isError}
+                onOpenCard={goTo}
+              />
+            </div>
           )}
 
           {canSearch && !modeQuery && !searching && hasError && (
