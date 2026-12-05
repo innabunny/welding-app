@@ -1,5 +1,5 @@
-import { ArrowUpRight, AlertTriangle, FileText } from 'lucide-react'
-import type { ModePreviewResponse } from '@/shared/api/weldingCards'
+import { ArrowUpRight, FileText } from 'lucide-react'
+import type { ModePreviewCard, ModePreviewResponse } from '@/shared/api/weldingCards'
 import type { ModeQuery } from './modeQuery'
 
 interface Props {
@@ -46,7 +46,12 @@ export function GlobalSearchModePreview({ query, data, isLoading, isError, onOpe
   if (isError) {
     return <p role="alert" className="rounded-control border border-danger/30 bg-danger-soft p-5 text-base text-danger">Не удалось получить параметры из базы. Попробуйте ещё раз.</p>
   }
-  if (!data?.source) {
+  // Совместимость с более старым backend: там есть одна source, но нет cards.
+  const cards: ModePreviewCard[] = data?.cards ?? (
+    data?.source ? [{ ...data.source, passes: data.passes }] : []
+  )
+
+  if (cards.length === 0) {
     return (
       <div className="rounded-control border border-border bg-surface-2/50 p-5 text-base text-text">
         <p className="font-semibold">{data?.materialRecognized === false ? 'Марка не найдена в справочнике' : 'Точного совпадения в базе нет'}</p>
@@ -68,57 +73,61 @@ export function GlobalSearchModePreview({ query, data, isLoading, isError, onOpe
     )
   }
 
-  const source = data.source
   return (
-    <section aria-label="Ориентировочные параметры сварки" className="space-y-4">
-      <div className="rounded-control border border-primary/30 bg-primary-soft p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-lg font-semibold text-text">
-            <FileText className="size-5 text-primary" aria-hidden />
-            Ориентировочные параметры
-          </h3>
-          <span className="rounded-tag border border-border bg-surface px-3 py-1 text-sm font-medium text-text">
-            {source.isReleased ? 'Выпущенная карта' : 'ЧЕРНОВИК'}
-          </span>
-        </div>
-        <p className="mt-2 text-base text-text">{source.material} · {source.thickness} мм · {source.methodName}</p>
-        <p className="mt-1 text-sm text-muted">Оборудование: {source.equipmentName || 'не указано'} · совпадающих карт: {data.count}</p>
-        <div className="mt-4 overflow-x-auto rounded-control border border-border bg-surface">
-          <table className="w-full min-w-[560px] text-left text-sm sm:text-base">
-            <thead className="border-b border-border bg-surface-2 text-sm text-muted">
-              <tr><th className="px-3 py-3">Проход</th><th className="px-3 py-3">Ток</th><th className="px-3 py-3">Напряжение</th><th className="px-3 py-3">Скорость</th><th className="px-3 py-3">Газ</th></tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {data.passes.map((pass) => (
-                <tr key={pass.no} className="text-text">
-                  <td className="px-3 py-3 font-semibold">{pass.no}</td>
-                  <td className="whitespace-nowrap px-3 py-3">{range(pass.currentMin, pass.currentMax, 'А')}</td>
-                  <td className="whitespace-nowrap px-3 py-3">{range(pass.voltageMin, pass.voltageMax, 'В')}</td>
-                  <td className="whitespace-nowrap px-3 py-3">{range(pass.speedMin, pass.speedMax, 'м/ч')}</td>
-                  <td className="whitespace-nowrap px-3 py-3">{range(pass.gasFlowMin, pass.gasFlowMax, 'л/мин')}</td>
+    <section aria-label="Результаты поиска режимов" className="space-y-3">
+      <h3 className="flex items-center gap-2 text-lg font-semibold text-text">
+        <FileText className="size-5 text-primary" aria-hidden />
+        Найдено карт: {data?.count ?? cards.length}
+      </h3>
+      {cards.map((card) => (
+        <div key={card.id} className="rounded-control border border-border bg-surface p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-base font-semibold text-text">Карта {card.cardNo}, ред. {card.revision}</h4>
+            <span className="rounded-tag border border-border bg-surface-2 px-3 py-1 text-sm font-medium text-text">
+              {card.isReleased ? 'Выпущена' : 'Черновик'}
+            </span>
+          </div>
+          <p className="mt-2 text-base text-text">{card.material} · {card.thickness} мм · {card.methodName}</p>
+          <p className="mt-1 text-sm text-muted">Оборудование: {card.equipmentName || 'не указано'}</p>
+          <div className="mt-4 overflow-x-auto rounded-control border border-border bg-surface">
+            <table className="w-full min-w-[560px] text-left text-sm sm:text-base">
+              <thead className="border-b border-border bg-surface-2 text-sm text-muted">
+                <tr>
+                  <th className="px-3 py-3">Проход</th>
+                  <th className="px-3 py-3">Ток</th>
+                  <th className="px-3 py-3">Напряжение</th>
+                  <th className="px-3 py-3">Скорость</th>
+                  <th className="px-3 py-3">Газ</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {card.passes.map((pass) => (
+                  <tr key={pass.no} className="text-text">
+                    <td className="px-3 py-3 font-semibold">{pass.no}</td>
+                    <td className="whitespace-nowrap px-3 py-3">{range(pass.currentMin, pass.currentMax, 'А')}</td>
+                    <td className="whitespace-nowrap px-3 py-3">{range(pass.voltageMin, pass.voltageMax, 'В')}</td>
+                    <td className="whitespace-nowrap px-3 py-3">{range(pass.speedMin, pass.speedMax, 'м/ч')}</td>
+                    <td className="whitespace-nowrap px-3 py-3">{range(pass.gasFlowMin, pass.gasFlowMax, 'л/мин')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {card.passes.some((pass) => pass.wireSpeedMin != null || pass.wireSpeedMax != null) && (
+            <p className="mt-3 text-sm text-text">
+              Подача проволоки: {card.passes.map((pass) => `№${pass.no}: ${range(pass.wireSpeedMin, pass.wireSpeedMax, 'м/мин')}`).join('; ')}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => onOpenCard(`/cards/${card.id}`)}
+            className="mt-4 inline-flex cursor-pointer items-center gap-2 rounded-control border border-primary/40 bg-surface px-4 py-2.5 text-base font-semibold text-primary hover:bg-primary-soft"
+          >
+            Открыть карту
+            <ArrowUpRight className="size-4" aria-hidden />
+          </button>
         </div>
-        {data.passes.some((pass) => pass.wireSpeedMin != null || pass.wireSpeedMax != null) && (
-          <p className="mt-3 text-sm text-text">Подача проволоки по проходам: {data.passes.map((pass) => `№${pass.no}: ${range(pass.wireSpeedMin, pass.wireSpeedMax, 'м/мин')}`).join('; ')}</p>
-        )}
-        <button
-          type="button"
-          onClick={() => onOpenCard(`/cards/${source.id}`)}
-          className="mt-4 inline-flex cursor-pointer items-center gap-2 rounded-control border border-primary/40 bg-surface px-4 py-2.5 text-base font-semibold text-primary hover:bg-primary-soft"
-        >
-          Открыть источник: карта {source.cardNo}, ред. {source.revision}
-          <ArrowUpRight className="size-4" aria-hidden />
-        </button>
-      </div>
-      <div className="flex items-start gap-2 rounded-control border border-border bg-surface-2/60 p-4 text-sm text-muted">
-        <AlertTriangle className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden />
-        <p>{source.isReleased
-          ? 'Это значения из одной найденной выпущенной карты, а не утверждённый режим для другого соединения. Перед применением технолог проверяет геометрию, положение, оборудование и остальные условия.'
-          : 'Источник — черновик. Значения приведены только для ознакомления и не разрешены к использованию в производстве. Требуется проверка и выпуск технологической карты.'}</p>
-      </div>
+      ))}
     </section>
   )
 }

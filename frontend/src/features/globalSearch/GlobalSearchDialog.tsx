@@ -4,6 +4,8 @@ import {
   ArrowUpRight,
   FileText,
   Gauge,
+  History,
+  Trash2,
   Layers3,
   LoaderCircle,
   Search,
@@ -17,10 +19,12 @@ import { fetchMaterialSuggestions, fetchModePreview, fetchWeldingCards } from '@
 import { fetchParts } from '@/shared/api/technology'
 import { fetchWeldList } from '@/shared/api/welding'
 import { paths } from '@/layouts/navigation'
+import { useSession } from '@/shared/api/session'
 import { GlobalSearchResults, type GlobalSearchGroup } from './GlobalSearchResults'
 import { prepareGlobalSearchQuery } from './query'
 import { parseModeQuery, suggestProcessTerm } from './modeQuery'
 import { GlobalSearchModePreview } from './GlobalSearchModePreview'
+import { addSearchQuery, deleteSearchQuery, readSearchHistory, writeSearchHistory } from './history'
 
 
 const EXAMPLES = ['Подбери режим TIG для 12Х18Н10Т толщиной 8 мм', 'РИН', '12Х18Н10Т']
@@ -34,13 +38,76 @@ interface Props { onClose: () => void }
  */
 export function GlobalSearchDialog({ onClose }: Props) {
   const navigate = useNavigate()
+  const userId = useSession((state) => state.user?.id ?? null)
   const inputRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => readSearchHistory(userId)[0] ?? '')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  const [history, setHistory] = useState<string[]>(() => readSearchHistory(userId))
+  const [historyOpen, setHistoryOpen] = useState(false)
   const trimmedQuery = query.trim()
   const canSearch = trimmedQuery.length >= 2
+  const historyRef = useRef(history)
+  // При удалении записи она не должна сразу восстановиться из текущего поля.
+  const suppressHistorySave = useRef(false)
+
+  function updateHistory(next: string[]) {
+    historyRef.current = next
+    setHistory(next)
+    writeSearchHistory(userId, next)
+  }
+
+  function updateQuery(value: string) {
+    suppressHistorySave.current = false
+    setQuery(value)
+    setActiveIndex(0)
+    setHistoryOpen(false)
+  }
+
+  function reuseHistoryQuery(value: string) {
+    updateHistory(addSearchQuery(historyRef.current, value))
+    suppressHistorySave.current = true
+    setQuery(value)
+    setActiveIndex(0)
+    setHistoryOpen(false)
+    inputRef.current?.focus()
+  }
+
+  function removeHistoryQuery(value: string) {
+    if (query.trim().toLocaleLowerCase('ru-RU') === value.toLocaleLowerCase('ru-RU')) {
+      suppressHistorySave.current = true
+    }
+    updateHistory(deleteSearchQuery(historyRef.current, value))
+  }
+
+  function clearSearchHistory() {
+    suppressHistorySave.current = true
+    updateHistory([])
+  }
+
+  // При смене учётной записи не показываем историю предыдущего пользователя.
+  useEffect(() => {
+    const saved = readSearchHistory(userId)
+    historyRef.current = saved
+    setHistory(saved)
+    setQuery(saved[0] ?? '')
+    setHistoryOpen(false)
+    suppressHistorySave.current = true
+  }, [userId])
+
+  // Сохраняем осмысленный запрос после паузы в наборе, а не каждый символ.
+  useEffect(() => {
+    if (!userId || trimmedQuery.length < 2 || suppressHistorySave.current) return
+    const timer = window.setTimeout(() => {
+      if (suppressHistorySave.current) return
+      const next = addSearchQuery(historyRef.current, trimmedQuery)
+      // Не перезаписываем хранилище, если восстановили последний запрос.
+      if (next.length === historyRef.current.length && next.every((item, index) => item === historyRef.current[index])) return
+      updateHistory(next)
+    }, 1000)
+    return () => window.clearTimeout(timer)
+  }, [trimmedQuery, userId])
 
   // Откладываем запрос к серверу на 300 мс, не задерживая ввод.
   useEffect(() => {
@@ -149,8 +216,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
     // замену, после клика заново запускается обычный пайплайн поиска.
     const normalized = query.replace(/[‐‑‒–—−]/gu, '-')
     const escaped = modeQuery.material.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    setQuery(normalized.replace(new RegExp(escaped, 'iu'), suggestion))
-    setActiveIndex(0)
+    updateQuery(normalized.replace(new RegExp(escaped, 'iu'), suggestion))
     inputRef.current?.focus()
   }
 
@@ -162,6 +228,9 @@ export function GlobalSearchDialog({ onClose }: Props) {
   }, [])
 
   function goTo(path: string) {
+    if (userId && trimmedQuery.length >= 2) {
+      updateHistory(addSearchQuery(historyRef.current, trimmedQuery))
+    }
     onClose()
     navigate(path)
   }
@@ -233,14 +302,27 @@ export function GlobalSearchDialog({ onClose }: Props) {
               </h2>
               <p className="mt-1 text-base text-muted">Ищите информацию, не покидая текущую страницу</p>
             </div>
-            <button
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                aria-expanded={historyOpen}
+                aria-controls="global-search-history"
+                onClick={() => setHistoryOpen((open) => !open)}
+                className={`flex h-9 cursor-pointer items-center gap-1.5 rounded-control border px-2.5 text-sm transition-colors ${historyOpen ? 'border-primary/50 bg-primary-soft text-primary' : 'border-border text-muted hover:bg-surface-2 hover:text-text'}`}
+              >
+                <History className="size-4" aria-hidden="true" />
+                История
+                {history.length > 0 && <span className="tabular-nums">{history.length}</span>}
+              </button>
+              <button
               type="button"
               onClick={onClose}
               aria-label="Закрыть поиск"
               className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-control text-muted hover:bg-surface-2 hover:text-text"
             >
               <X className="size-5" aria-hidden="true" />
-            </button>
+              </button>
+            </div>
           </div>
 
           <div className="mt-4 flex h-12 items-center gap-3 rounded-control border border-primary/40 bg-surface px-3 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
@@ -253,7 +335,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
               autoComplete="off"
               aria-label="Введите поисковый запрос"
               placeholder="Например: TIG 12Х18Н10Т 8 мм"
-              onChange={(event) => { setQuery(event.target.value); setActiveIndex(0) }}
+              onChange={(event) => updateQuery(event.target.value)}
               onKeyDown={onInputKeyDown}
               className="min-w-0 flex-1 bg-transparent text-base text-text outline-none placeholder:text-muted focus:outline-none"
             />
@@ -261,7 +343,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
               <button
                 type="button"
                 aria-label="Очистить запрос"
-                onClick={() => { setQuery(''); setActiveIndex(0); inputRef.current?.focus() }}
+                onClick={() => { updateQuery(''); inputRef.current?.focus() }}
                 className="grid size-8 shrink-0 cursor-pointer place-items-center rounded-control text-muted hover:bg-surface-2 hover:text-text"
               >
                 <X className="size-4" aria-hidden="true" />
@@ -271,6 +353,41 @@ export function GlobalSearchDialog({ onClose }: Props) {
         </div>
 
         <div className="max-h-[55vh] min-h-24 overflow-y-auto px-4 py-4 sm:px-6">
+          {historyOpen ? (
+            <section id="global-search-history" aria-label="История поиска">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h3 className="text-base font-semibold text-text">Недавние запросы</h3>
+                {history.length > 0 && (
+                  <button type="button" onClick={clearSearchHistory}
+                    className="cursor-pointer text-sm text-muted underline-offset-2 hover:text-danger hover:underline">
+                    Очистить историю
+                  </button>
+                )}
+              </div>
+              {history.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted">История пока пуста.</p>
+              ) : (
+                <ul className="space-y-1">
+                  {history.map((item) => (
+                    <li key={item} className="flex items-center gap-2 rounded-control hover:bg-surface-2">
+                      <button type="button" onClick={() => reuseHistoryQuery(item)}
+                        title={item}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-control px-2 py-2 text-left text-sm text-text focus-visible:outline-2 focus-visible:outline-primary">
+                        <History className="size-4 shrink-0 text-muted" aria-hidden="true" />
+                        <span className="truncate">{item}</span>
+                      </button>
+                      <button type="button" onClick={() => removeHistoryQuery(item)}
+                        aria-label={`Удалить запрос из истории: ${item}`}
+                        className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-control text-muted hover:bg-danger-soft hover:text-danger focus-visible:outline-2 focus-visible:outline-primary">
+                        <Trash2 className="size-4" aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ) : (
+          <>
           {!trimmedQuery && (
             <>
           
@@ -280,7 +397,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
                   <button
                     key={example}
                     type="button"
-                    onClick={() => { setQuery(example); setActiveIndex(0); inputRef.current?.focus() }}
+                    onClick={() => { updateQuery(example); inputRef.current?.focus() }}
                     className="cursor-pointer rounded-full border border-border bg-surface-2 px-3 py-1.5 text-base text-text transition-colors hover:border-primary/50 hover:bg-primary-soft"
                   >
                     {example}
@@ -350,7 +467,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
                   <span>Возможно, вы имели в виду:</span>
                   {materialSuggestions.data?.map((mark) => (
                     <button type="button" key={mark}
-                      onClick={() => { setQuery(mark); setActiveIndex(0); inputRef.current?.focus() }}
+                      onClick={() => { updateQuery(mark); inputRef.current?.focus() }}
                       className="cursor-pointer rounded-control border border-primary/40 px-3 py-1.5 text-primary hover:bg-primary-soft">
                       {mark}
                     </button>
@@ -365,14 +482,15 @@ export function GlobalSearchDialog({ onClose }: Props) {
               <button type="button"
                 className="cursor-pointer rounded-control border border-primary/40 px-3 py-1.5 text-primary hover:bg-primary-soft"
                 onClick={() => {
-                  setQuery(query.replace(processCorrection.original, processCorrection.correction))
-                  setActiveIndex(0)
+                  updateQuery(query.replace(processCorrection.original, processCorrection.correction))
                   inputRef.current?.focus()
                 }}
               >
                 {processCorrection.correction}
               </button>
             </div>
+          )}
+          </>
           )}
         </div>
 

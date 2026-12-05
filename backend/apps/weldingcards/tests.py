@@ -375,6 +375,42 @@ class ModePreviewTests(APITestCase):
         self.assertEqual(response.data["passes"][0]["current_min"], Decimal("90"))
         self.assertEqual(response.data["passes"][0]["voltage_max"], Decimal("13"))
 
+    def test_returns_all_matching_cards_with_their_own_passes(self):
+        """Поиск не должен скрывать вторую карту или объединять её режим с первой."""
+        second_part = Part.objects.create(number="MODE-02", name="Вторая деталь")
+        second_seam = SeamSpec.objects.create(
+            part=second_part, number="1", material_1=self.steel,
+            thickness_1=Decimal("8"),
+        )
+        second_operation = Operation.objects.create(
+            part=second_part, seam=second_seam, number="020"
+        )
+        other = WeldingCard.objects.create(
+            operation=second_operation, method=self.card.method,
+            card_no="SECOND-MODE", is_released=False,
+        )
+        WeldPass.objects.create(
+            card=other, no=1,
+            current_min=Decimal("180"), current_max=Decimal("210"),
+            voltage_min=Decimal("15"), voltage_max=Decimal("17"),
+        )
+
+        response = self.search()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 2)
+        cards = response.data["cards"]
+        self.assertEqual([card["id"] for card in cards], [self.card.pk, other.pk])
+        self.assertEqual(cards[0]["passes"][0]["current_min"], Decimal("90"))
+        self.assertEqual(cards[1]["passes"][0]["current_min"], Decimal("180"))
+        self.assertEqual(cards[1]["is_released"], False)
+        self.assertEqual(response.data["source"]["id"], self.card.pk)
+
+    def test_no_matching_cards_returns_empty_list(self):
+        response = self.search(thickness="50")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["cards"], [])
+        self.assertEqual(response.data["count"], 0)
+
     def test_thickness_does_not_silently_expand(self):
         response = self.search(thickness="10")
         self.assertEqual(response.status_code, 200)

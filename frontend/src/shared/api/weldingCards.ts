@@ -68,20 +68,29 @@ export interface ModePreviewPass {
   gasFlowMax: string | number | null
 }
 
+export interface ModePreviewSource {
+  id: number
+  cardNo: string
+  revision: number
+  isReleased: boolean
+  methodName: string
+  equipmentName: string
+  material: string
+  thickness: string
+}
+
+export interface ModePreviewCard extends ModePreviewSource {
+  passes: ModePreviewPass[]
+}
+
 export interface ModePreviewResponse {
   count: number
   materialRecognized?: boolean
   suggestedMaterials?: string[]
-  source: {
-    id: number
-    cardNo: string
-    revision: number
-    isReleased: boolean
-    methodName: string
-    equipmentName: string
-    material: string
-    thickness: string
-  } | null
+  /** Все найденные карты: режимы разных карт никогда не смешиваются. */
+  cards: ModePreviewCard[]
+  /** Обратная совместимость со старой версией API. */
+  source: ModePreviewSource | null
   passes: ModePreviewPass[]
 }
 

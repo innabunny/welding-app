@@ -242,9 +242,8 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="mode-preview")
     def mode_preview(self, request):
-        """Параметры проходов из одной реально существующей техкарты.
+        """Подходящие карты с их собственными проходами, без смешивания режимов.
 
-        Это ориентир для анализа, а не утверждение режима к применению.
         Материал и толщина должны совпадать на ОДНОЙ стороне шва.
         """
         process = request.query_params.get("process", "").strip().lower()
@@ -271,7 +270,7 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
         resolved = resolve_material_mark(material)
         if resolved is None:
             return Response({
-                "count": 0, "source": None, "passes": [],
+                "count": 0, "cards": [], "source": None, "passes": [],
                 "material_recognized": False,
                 "suggested_materials": suggest_material_marks(material),
             })
@@ -296,35 +295,28 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
             .distinct()
             .order_by("-is_released", "-updated_at", "-id")
         )
-        count = qs.count()
-        card = qs.first()
-        if card is None:
-            return Response({
-                "count": 0, "source": None, "passes": [],
-                "material_recognized": True, "suggested_materials": [],
-            })
-
-        passes = [
-            {
-                "no": weld_pass.no,
-                "current_min": weld_pass.current_min,
-                "current_max": weld_pass.current_max,
-                "voltage_min": weld_pass.voltage_min,
-                "voltage_max": weld_pass.voltage_max,
-                "speed_min": weld_pass.speed_min,
-                "speed_max": weld_pass.speed_max,
-                "wire_speed_min": weld_pass.wire_speed_min,
-                "wire_speed_max": weld_pass.wire_speed_max,
-                "gas_flow_min": weld_pass.gas_flow_min,
-                "gas_flow_max": weld_pass.gas_flow_max,
-            }
-            for weld_pass in sorted(card.passes.all(), key=lambda item: item.no)
-        ]
-        return Response({
-            "count": count,
-            "material_recognized": True,
-            "suggested_materials": [],
-            "source": {
+        # Отдаём все совпадения. Каждая карта содержит СВОИ проходы:
+        # нельзя усреднять токи разных методов, аппаратов или соединений.
+        # select_related/prefetch_related выше исключают N+1 запросы.
+        cards = []
+        for card in qs:
+            passes = [
+                {
+                    "no": weld_pass.no,
+                    "current_min": weld_pass.current_min,
+                    "current_max": weld_pass.current_max,
+                    "voltage_min": weld_pass.voltage_min,
+                    "voltage_max": weld_pass.voltage_max,
+                    "speed_min": weld_pass.speed_min,
+                    "speed_max": weld_pass.speed_max,
+                    "wire_speed_min": weld_pass.wire_speed_min,
+                    "wire_speed_max": weld_pass.wire_speed_max,
+                    "gas_flow_min": weld_pass.gas_flow_min,
+                    "gas_flow_max": weld_pass.gas_flow_max,
+                }
+                for weld_pass in sorted(card.passes.all(), key=lambda item: item.no)
+            ]
+            cards.append({
                 "id": card.id,
                 "card_no": card.card_no,
                 "revision": card.revision,
@@ -333,8 +325,18 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
                 "equipment_name": card.equipment.name if card.equipment_id else "",
                 "material": canonical_mark,
                 "thickness": str(thickness),
-            },
-            "passes": passes,
+                "passes": passes,
+            })
+
+        # Старые поля оставлены для совместимости с уже работающими клиентами.
+        first = cards[0] if cards else None
+        return Response({
+            "count": len(cards),
+            "material_recognized": True,
+            "suggested_materials": [],
+            "cards": cards,
+            "source": {key: value for key, value in first.items() if key != "passes"} if first else None,
+            "passes": first["passes"] if first else [],
         })
 
     @action(detail=False, methods=["get"])
