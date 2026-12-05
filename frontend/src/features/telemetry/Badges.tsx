@@ -4,7 +4,8 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleMinus, CirclePause, FileText, Radio, Spline, WifiOff, Wrench, Zap } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/shared/lib/cn'
-import type { PostStatus, Tolerance } from './posts'
+import type { Post, PostStatus, Tolerance } from './posts'
+import { equipmentStateLabel } from './stateDisplay'
 
 const MODE: Record<string, { label: string; cls: string; icon: ReactNode }> = {
   'по техпроцессу': { label: 'По техкарте', cls: 'bg-panel2 text-fg ring-fg2/40', icon: <FileText /> },
@@ -82,20 +83,32 @@ export function PostStateChip({ status, size = 'md' }: { status: PostStatus; siz
 
 const STATE: Record<PostStatus, { label: string; cls: string; icon: ReactNode }> = {
   arc: { label: 'Варит', cls: 'bg-arc/10 text-arc ring-arc/40', icon: <span className="arc-dot inline-block size-2 rounded-full bg-arc" /> },
-  standby: { label: 'Режим ожидания', cls: 'bg-panel2 text-fg ring-fg2/40', icon: <CirclePause /> },
-  session: { label: 'Режим ожидания', cls: 'bg-panel2 text-fg ring-fg2/40', icon: <CirclePause /> },
+  standby: { label: 'Ожидание', cls: 'bg-panel2 text-fg ring-fg2/40', icon: <CirclePause /> },
+  session: { label: 'Нет данных', cls: 'bg-warn/10 text-warn ring-warn/40', icon: <CircleAlert /> },
   free: { label: 'На связи', cls: 'bg-ok-bg text-ok ring-ok/40', icon: <Radio /> },
   offline: { label: 'Нет связи', cls: 'bg-panel2 text-muted ring-line', icon: <WifiOff /> },
-  'no-node': { label: 'Узел не заведён', cls: 'bg-panel2 text-muted ring-line', icon: <CircleDashed /> },
+  'no-node': { label: 'Нет данных узла', cls: 'bg-panel2 text-muted ring-line', icon: <CircleDashed /> },
 }
 
-/** Состояние поста в строке списка: варит / ожидание / на связи / нет связи / узел не заведён */
-export function StateCell({ status }: { status: PostStatus }) {
-  const s = STATE[status]
+/** Состояние конкретного аппарата без ложного «ожидания» при потере телеметрии. */
+export function StateCell({ post }: { post: Post }) {
+  const state = equipmentStateLabel({
+    status: post.status,
+    hasSession: post.session !== null,
+    hasArcHistory: (post.session?.arcsCount ?? 0) > 0 || (post.session?.arcSeconds ?? 0) > 0,
+    nodeAssigned: Boolean(post.equipment.nodeId),
+  })
+  const missingSession = post.status === 'arc' && post.session === null
+  const s = missingSession
+    ? { cls: 'bg-warn/10 text-warn ring-warn/40', icon: <CircleAlert /> }
+    : STATE[post.status]
   return (
-    <span className={cn('label inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 py-1 text-xs ring-1 [&_svg]:size-3.5', s.cls)}>
+    <span
+      title={state.hint}
+      className={cn('label inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 py-1 text-xs ring-1 [&_svg]:size-3.5', s.cls)}
+    >
       {s.icon}
-      {s.label}
+      {state.label}
     </span>
   )
 }

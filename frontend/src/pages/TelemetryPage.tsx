@@ -11,13 +11,14 @@ import { useTelemetrySocket } from '@/features/telemetry/useTelemetrySocket'
 import { paths } from '@/layouts/navigation'
 import { cn } from '@/shared/lib/cn'
 import { EmptyState, ErrorState, SkeletonRows } from '@/shared/ui/States'
+import { Select } from '@/shared/ui/Select'
 
 type View = 'all' | 'working' | 'out' | 'offline'
 
 // полный список — по умолчанию: «в работе» лишь одно из состояний
 const VIEWS: { id: View; label: string }[] = [
   { id: 'all', label: 'Все' },
-  { id: 'working', label: 'В работе' },
+  { id: 'working', label: 'Открытые сеансы' },
   { id: 'out', label: 'Вне допуска сейчас' },
   { id: 'offline', label: 'Нет связи' },
 ]
@@ -30,7 +31,7 @@ const MATCH: Record<View, (p: Post) => boolean> = {
 }
 
 const EMPTY: Partial<Record<View, string>> = {
-  working: 'Сейчас никто не варит: открытых сеансов нет.',
+  working: 'Нет открытых сварочных сеансов.',
   out: 'Сейчас всё в допуске.',
 }
 
@@ -100,7 +101,10 @@ export function TelemetryPage() {
   )
   const count = (v: View) => posts.filter(MATCH[v]).length
   const working = count('working')
+  const welding = posts.filter((post) => post.status === 'arc').length
   const offline = count('offline')
+  const free = posts.filter((post) => post.status === 'free').length
+  const noData = posts.filter((post) => post.status === 'no-node').length
   const anyFilter = FILTERS.some((f) => filter(f))
 
   let body
@@ -120,8 +124,10 @@ export function TelemetryPage() {
       <ActiveTable
         posts={visible}
         inWork={working}
+        welding={welding}
         total={posts.length}
-        idle={Math.max(0, posts.length - working - offline)}
+        idle={free}
+        noData={noData}
         offline={offline}
         emptyText={EMPTY[view] ?? 'По выбранному фильтру аппаратов нет.'}
         now={now}
@@ -130,11 +136,8 @@ export function TelemetryPage() {
     )
 
   // фильтр подсвечен рамкой, когда выбран 
-  const select = (on: boolean) =>
-    cn(
-      'h-9 w-full min-w-0 rounded-[6px] bg-panel2 px-2 text-[14px] text-fg ring-1 hover:ring-fg2/50 focus-visible:ring-arc sm:w-auto lg:max-w-[14rem] lg:flex-1',
-      on ? 'ring-fg/70' : 'ring-line',
-    )
+  // Общий Select портала использует переменные светлой и тёмной тем.
+  const select = (on: boolean) => cn('w-full min-w-0', on && 'ring-1 ring-primary/60')
   const tab = (on: boolean) =>
     cn(
       'whitespace-nowrap rounded-[6px] px-3 py-1.5 text-[14px]',
@@ -156,47 +159,53 @@ export function TelemetryPage() {
 
       <section
         aria-label="Фильтры"
-        className="flex flex-wrap items-center gap-2 rounded-[8px] bg-panel px-3 py-2 ring-1 ring-line lg:flex-nowrap"
+        className="relative rounded-[8px] bg-panel px-3 py-2 ring-1 ring-line"
       >
-        <select aria-label="Цех" className={select(!!filter('workshop'))} value={filter('workshop')} onChange={(e) => setFilter('workshop', e.target.value)}>
-          <option value="">Все цеха</option>
-          {unique(all.map((p) => p.equipment.workshopName)).map((w) => (
-            <option key={w} value={w}>
-              {w}
-            </option>
-          ))}
-        </select>
-        <select aria-label="Тип оборудования" className={select(!!filter('method'))} value={filter('method')} onChange={(e) => setFilter('method', e.target.value)}>
-          <option value="">Все типы</option>
-          {unique(all.map(methodOf)).map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-        </select>
-        <select aria-label="Оборудование" className={select(!!filter('equipment'))} value={filter('equipment')} onChange={(e) => setFilter('equipment', e.target.value)}>
-          <option value="">Всё оборудование</option>
-          {all.map((p) => (
-            <option key={p.equipment.id} value={p.equipment.id}>
-              {p.equipment.name}
-            </option>
-          ))}
-        </select>
-        <select aria-label="Сварщик" className={select(!!filter('welder'))} value={filter('welder')} onChange={(e) => setFilter('welder', e.target.value)}>
-          <option value="">Все сварщики</option>
-          {(welders.data ?? []).map((w) => (
-            <option key={w.id} value={w.id}>
-              {w.fio}
-            </option>
-          ))}
-        </select>
+        <div className={cn('grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4', anyFilter && 'pr-11')}>
+          <Select aria-label="Цех" className={select(!!filter('workshop'))} value={filter('workshop')} onChange={(e) => setFilter('workshop', e.target.value)}>
+            <option value="">Все цеха</option>
+            {unique(all.map((p) => p.equipment.workshopName)).map((w) => (
+              <option key={w} value={w}>
+                {w}
+              </option>
+            ))}
+          </Select>
+          <Select aria-label="Тип оборудования" className={select(!!filter('method'))} value={filter('method')} onChange={(e) => setFilter('method', e.target.value)}>
+            <option value="">Все типы</option>
+            {unique(all.map(methodOf)).map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </Select>
+          <Select aria-label="Оборудование" className={select(!!filter('equipment'))} value={filter('equipment')} onChange={(e) => setFilter('equipment', e.target.value)}>
+            <option value="">Всё оборудование</option>
+            {all.map((p) => (
+              <option key={p.equipment.id} value={p.equipment.id}>
+                {p.equipment.name}
+              </option>
+            ))}
+          </Select>
+          <Select aria-label="Сварщик" className={select(!!filter('welder'))} value={filter('welder')} onChange={(e) => setFilter('welder', e.target.value)}>
+            <option value="">Все сварщики</option>
+            {(welders.data ?? []).map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.fio}
+              </option>
+            ))}
+          </Select>
+        </div>
         {anyFilter && (
           <button
             type="button"
-            onClick={() => FILTERS.forEach((f) => setFilter(f, ''))}
+            onClick={() => setParams((prev) => {
+              const next = new URLSearchParams(prev)
+              FILTERS.forEach((f) => next.delete(f))
+              return next
+            }, { replace: true })}
             aria-label="Сбросить фильтры"
             title="Сбросить цех, тип, оборудование и сварщика"
-            className="ml-auto inline-flex size-9 shrink-0 items-center justify-center rounded-[6px] text-fg2 ring-1 ring-line hover:bg-panel2 hover:text-fg"
+            className="absolute right-3 top-1/2 inline-flex size-9 -translate-y-1/2 items-center justify-center rounded-[6px] text-fg2 ring-1 ring-line hover:bg-panel2 hover:text-fg"
           >
             <X className="size-4" aria-hidden />
           </button>

@@ -13,8 +13,8 @@ export function AppLayout() {
   const sidebarHidden = useSidebar((s) => s.hidden)
   // телеметрия оформлена по референсу заказчика: тёмная, своя палитра и шрифты
   const telemetry = location.pathname.startsWith(paths.telemetry)
-  // Широкая таблица карт: не ограничиваем рабочую область общим max-w-content.
-  const cardsList = location.pathname === paths.cards
+  // Мониторинговые таблицы используют всю ширину, обычные формы остаются ограниченными.
+  const widePage = location.pathname === paths.cards || location.pathname === `${paths.telemetry}/active`
 
   if (!token) {
     const next = encodeURIComponent(location.pathname + location.search)
@@ -34,7 +34,7 @@ export function AppLayout() {
         <div
           className={cn(
             'mx-auto w-full px-4 pb-10 pt-5 md:px-7 md:pb-12 md:pt-[26px]',
-            !cardsList && 'max-w-content',
+            !widePage && 'max-w-content',
           )}
         >
           <Outlet />

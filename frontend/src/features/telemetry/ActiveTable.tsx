@@ -8,12 +8,12 @@ import { isFresh, type Post } from './posts'
 import { arcClockSeconds, updateArcClock, type ArcClock } from './arcClock'
 import { equipmentPath } from './routes'
 
-const TH = 'label whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-muted'
+const TH = 'label px-3 py-2 text-left text-xs font-semibold text-muted'
 
 /** Только моментальное значение из WebSocket; нет средней величины за проход. */
 function LiveParameter({ label, value, out }: { label: string; value: number | null; out: boolean }) {
   return (
-    <div className="w-[92px] shrink-0">
+    <div className="w-[90px] shrink-0">
       <span className="block whitespace-nowrap text-xs text-muted">{label}</span>
       <span className={cn('block font-mono text-[20px] font-semibold leading-tight tabular-nums',
         value === null ? 'text-muted' : out ? 'text-crit' : 'text-fg')}
@@ -69,27 +69,30 @@ interface Props {
   posts: Post[]
   /** сколько варит всего, без учёта вкладки */
   inWork: number
+  welding: number
   total: number
   idle: number
+  noData: number
   offline: number
   emptyText?: string
   now: number
   sessionsUpdatedAt: number
 }
 
-export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, now, sessionsUpdatedAt }: Props) {
+export function ActiveTable({ posts, inWork, welding, total, idle, noData, offline, emptyText, now, sessionsUpdatedAt }: Props) {
   const navigate = useNavigate()
   return (
     <section aria-label="Оборудование в работе" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <h2 className="label text-[16px] text-fg">
-          Оборудование в работе{' '}
+          Посты телеметрии{' '}
           <span className="tnum font-mono text-fg2">
-            · {inWork} из {total}
+            · {total}
           </span>
         </h2>
         <span className="tnum text-[14px] text-muted">
-          простаивает {idle}
+          варит {welding} · открыто сеансов {inWork} · на связи без сеанса {idle}
+          {noData > 0 && ` · нет данных узла ${noData}`}
           {offline > 0 && ` · нет связи ${offline}`}
         </span>
       </div>
@@ -99,18 +102,18 @@ export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, no
         </p>
       ) : (
         <div className="overflow-x-auto rounded-[8px] ring-1 ring-line">
-          <table className="tnum w-full min-w-[1360px] table-fixed border-collapse bg-panel text-[15px]">
+          <table className="tnum w-full min-w-[1180px] table-fixed border-collapse bg-panel text-[15px]">
             <colgroup>
-              <col className="w-[210px]" />
-              <col className="w-[154px]" />
-              <col className="w-[95px]" />
-              <col className="w-[142px]" />
-              <col className="w-[100px]" />
-              <col className="w-[170px]" />
-              <col className="w-[225px]" />
-              <col className="w-[140px]" />
-              <col className="w-[92px]" />
-              <col className="w-[32px]" />
+              <col className="w-[15%]" />
+              <col className="w-[13%]" />
+              <col className="w-[7%]" />
+              <col className="w-[10%]" />
+              <col className="w-[7%]" />
+              <col className="w-[12%]" />
+              <col className="w-[18%]" />
+              <col className="w-[11%]" />
+              <col className="w-[5%]" />
+              <col className="w-[2%]" />
             </colgroup>
             <thead className="bg-panel2">
               <tr>
@@ -152,7 +155,7 @@ export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, no
                               ev.stopPropagation()
                               open()
                             }}
-                            className="whitespace-nowrap text-left font-cond text-[16px] font-semibold text-fg hover:underline"
+                            className="text-left font-cond text-[16px] font-semibold text-fg hover:underline"
                           >
                             {e.name}
                           </button>
@@ -164,7 +167,7 @@ export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, no
                       </div>
                     </td>
                     <td className="px-3 py-3">
-                      <StateCell status={post.status} />
+                      <StateCell post={post} />
                       <div className="mt-1 font-mono text-xs text-muted">{e.nodeId}</div>
                     </td>
                     <td className="px-3 py-3">
@@ -194,7 +197,7 @@ export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, no
                     </td>
                     <td className="whitespace-nowrap px-3 py-3"><ArcTime post={post} now={now} sessionsUpdatedAt={sessionsUpdatedAt} /></td>
                     <td className="px-3 py-3">
-                      <div className="flex flex-nowrap gap-3" title="Текущие показания из WebSocket, не средние за проход">
+                      <div className="flex flex-nowrap gap-2" title="Текущие показания из WebSocket, не средние за проход">
                         <LiveParameter label="Ток, А" value={tick?.i ?? null} out={post.iFit === 'out'} />
                         <LiveParameter label="Напряжение, В" value={tick?.u ?? null} out={post.uFit === 'out'} />
                       </div>
