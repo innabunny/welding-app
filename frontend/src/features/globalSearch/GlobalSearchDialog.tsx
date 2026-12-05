@@ -22,13 +22,7 @@ import { prepareGlobalSearchQuery } from './query'
 import { parseModeQuery } from './modeQuery'
 import { GlobalSearchModePreview } from './GlobalSearchModePreview'
 
-// Быстрые переходы уже работают. Поиск по остальным разделам добавим позднее.
-const QUICK_LINKS: { label: string; caption: string; path: string; icon: LucideIcon }[] = [
-  { label: 'Технологические карты', caption: 'Режимы и проходы', path: paths.cards, icon: FileText },
-  { label: 'Детали и операции', caption: 'Состав изделий', path: paths.parts, icon: Layers3 },
-  { label: 'Сварные швы', caption: 'Журнал производства', path: paths.welds, icon: Activity },
-  { label: 'Телеметрия', caption: 'Показания оборудования', path: paths.telemetry, icon: Gauge },
-]
+
 const EXAMPLES = ['Подбери режим TIG для 12Х18Н10Т толщиной 8 мм', 'РИН', '12Х18Н10Т']
 const MAX_PREVIEW = 5
 
@@ -253,30 +247,11 @@ export function GlobalSearchDialog({ onClose }: Props) {
           </div>
         </div>
 
-        <div className="max-h-[55vh] min-h-44 overflow-y-auto px-4 py-4 sm:px-6">
+        <div className="max-h-[55vh] min-h-24 overflow-y-auto px-4 py-4 sm:px-6">
           {!trimmedQuery && (
             <>
-              <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Быстрые переходы</h3>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {QUICK_LINKS.map(({ label, caption, path, icon: Icon }) => (
-                  <button
-                    key={path}
-                    type="button"
-                    onClick={() => goTo(path)}
-                    className="group flex cursor-pointer items-center gap-3 rounded-control border border-border bg-surface p-3 text-left transition-colors hover:border-primary/50 hover:bg-primary-soft"
-                  >
-                    <span className="grid size-10 shrink-0 place-items-center rounded-control bg-primary-soft text-primary">
-                      <Icon className="size-5" aria-hidden="true" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-base font-semibold text-text">{label}</span>
-                      <span className="block truncate text-base text-muted">{caption}</span>
-                    </span>
-                    <ArrowUpRight className="size-4 shrink-0 text-muted group-hover:text-primary" aria-hidden="true" />
-                  </button>
-                ))}
-              </div>
-              <h3 className="mb-2 mt-5 text-sm font-semibold uppercase tracking-wide text-muted">Примеры запросов</h3>
+          
+              <h3 className="mb-2 mt-2 text-sm font-semibold uppercase tracking-wide text-muted">Примеры запросов</h3>
               <div className="flex flex-wrap gap-2">
                 {EXAMPLES.map((example) => (
                   <button
