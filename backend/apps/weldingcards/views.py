@@ -9,7 +9,9 @@ from rest_framework.response import Response
 
 from apps.accounts.permissions import IsTechnologyEditor
 from apps.methods.models import WeldingMethod
-from apps.technology.search import material_ids_containing, split_query
+from apps.technology.search import (
+    material_ids_containing, resolve_material_mark, split_query, suggest_material_marks,
+)
 from .models import WeldingCard, WeldPass
 from .serializers import WeldingCardListSerializer, WeldingCardSerializer
 
@@ -230,6 +232,14 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
 
         return queryset
 
+    @action(detail=False, methods=["get"], url_path="material-suggestions")
+    def material_suggestions(self, request):
+        """Варианты исправления марки для обычного поиска; выбор — за человеком."""
+        fragment = request.query_params.get("fragment", "").strip()
+        if len(fragment) < 4 or len(fragment) > 100:
+            return Response({"suggestions": []})
+        return Response({"suggestions": suggest_material_marks(fragment)})
+
     @action(detail=False, methods=["get"], url_path="mode-preview")
     def mode_preview(self, request):
         """Параметры проходов из одной реально существующей техкарты.
@@ -255,10 +265,22 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Поиск в списке карт уже умеет распознавать «ВНС-16» внутри
+        # «06Х15Н6МВФБ (ВНС-16)». Подбор режима обязан использовать ТОТ ЖЕ
+        # справочник, иначе одинаковый запрос даёт противоречивые ответы.
+        resolved = resolve_material_mark(material)
+        if resolved is None:
+            return Response({
+                "count": 0, "source": None, "passes": [],
+                "material_recognized": False,
+                "suggested_materials": suggest_material_marks(material),
+            })
+        material_id, canonical_mark = resolved
+
         # Не допускаем совпадения марки на одной стороне шва,
         # а толщины — на другой. Для смешанных соединений это критично.
         matching_position = _seam_matches(
-            material_mark=material, lo=thickness, hi=thickness,
+            material_id=material_id, lo=thickness, hi=thickness,
         )
         qs = (
             WeldingCard.objects.select_related("method", "equipment")
@@ -277,7 +299,10 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
         count = qs.count()
         card = qs.first()
         if card is None:
-            return Response({"count": 0, "source": None, "passes": []})
+            return Response({
+                "count": 0, "source": None, "passes": [],
+                "material_recognized": True, "suggested_materials": [],
+            })
 
         passes = [
             {
@@ -297,6 +322,8 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
         ]
         return Response({
             "count": count,
+            "material_recognized": True,
+            "suggested_materials": [],
             "source": {
                 "id": card.id,
                 "card_no": card.card_no,
@@ -304,7 +331,7 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
                 "is_released": card.is_released,
                 "method_name": card.method.name,
                 "equipment_name": card.equipment.name if card.equipment_id else "",
-                "material": material,
+                "material": canonical_mark,
                 "thickness": str(thickness),
             },
             "passes": passes,

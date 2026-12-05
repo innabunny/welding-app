@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseModeQuery } from './modeQuery.ts'
+import { parseModeQuery, suggestProcessTerm } from './modeQuery.ts'
 
 const mode = (process, material, thickness, processAssumed = false) => ({
   process, material, thickness, processAssumed,
@@ -39,3 +39,16 @@ const cases = [
 for (const [query, expected] of cases) {
   test(query, () => assert.deepEqual(parseModeQuery(query), expected))
 }
+
+test('предлагает исправить опечатку в неплавящимся, без подмены запроса', () => {
+  const query = 'Нужен режим неплавяшимся для ВНС-16 12 мм'
+  assert.deepEqual(suggestProcessTerm(query), {
+    original: 'неплавяшимся', correction: 'неплавящимся',
+  })
+  assert.equal(parseModeQuery(query)?.process, null)
+})
+
+test('правильные названия и чужие слова не исправляются', () => {
+  assert.equal(suggestProcessTerm('Нужен режим неплавящимся для ВНС-16 12 мм'), null)
+  assert.equal(suggestProcessTerm('Найди деталь Кронштейн'), null)
+})

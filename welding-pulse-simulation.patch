@@ -1,0 +1,351 @@
+diff --git a/backend/apps/demo/management/commands/seed_pulse_telemetry.py b/backend/apps/demo/management/commands/seed_pulse_telemetry.py
+new file mode 100644
+index 0000000..5b7c5b4
+--- /dev/null
++++ b/backend/apps/demo/management/commands/seed_pulse_telemetry.py
+@@ -0,0 +1,123 @@
++"""Создать короткий учебный импульсный сеанс для проверки масштаба графика.
++
++Не подключается к ESP32, не включает аппарат, не создаёт техкарту.
++Подходит для тестирования исторического графика без потери пиков при
++HTTP-опросе 2 Гц. Все токи и напряжения искусственные, не WPS.
++"""
++
++from datetime import timedelta
++from decimal import Decimal
++from uuid import uuid4
++
++from django.core.management.base import BaseCommand, CommandError
++from django.db import transaction
++from django.utils import timezone
++
++from apps.demo.pulse_waveform import BASE_A, FREQUENCY_HZ, PEAK_A, SAMPLE_HZ, samples
++from apps.equipment.models import Equipment
++from apps.welders.models import Welder
++from apps.welding.clickhouse import get_client
++from apps.welding.models import ArcRun, WeldingSession
++
++PREFIX = "demo-pulse-"
++
++
++class Command(BaseCommand):
++    help = "Создать архивную тестовую импульсную сварку для проверки графика"
++
++    def add_arguments(self, parser):
++        parser.add_argument("--node", help="node_id аппарата, по умолчанию node-01 или первый доступный")
++        parser.add_argument("--seconds", type=int, default=60, help="длина дуги: 10–120 с")
++        parser.add_argument("--hz", type=float, default=FREQUENCY_HZ, help="частота импульсов: 0.5–2 Гц")
++        parser.add_argument("--clear", action="store_true", help="удалить только сеансы этого генератора")
++
++    def handle(self, *args, **opts):
++        if opts["clear"]:
++            self.clear()
++            return
++
++        seconds = opts["seconds"]
++        frequency = opts["hz"]
++        if not (10 <= seconds <= 120):
++            raise CommandError("--seconds должно быть в диапазоне 10–120")
++        if not (0.5 <= frequency <= 2):
++            raise CommandError("--hz должно быть в диапазоне 0.5–2, при 10 замерах/с")
++
++        active = Equipment.objects.filter(is_active=True)
++        equipment = (active.filter(node_id=opts["node"]).first() if opts["node"] else
++                     active.filter(node_id="node-01").first() or
++                     active.exclude(node_id__isnull=True).exclude(node_id="").first())
++        if equipment is None:
++            raise CommandError("Не найдено оборудование с node_id. Загрузите справочники или укажите --node")
++
++        now = timezone.now()
++        started = now - timedelta(seconds=seconds + 30)
++        finished = started + timedelta(seconds=seconds)
++        raw = list(samples(seconds, frequency))
++        currents = [x[1] for x in raw]
++        volts = [x[2] for x in raw]
++        sid = PREFIX + uuid4().hex[:16]
++
++        try:
++            clickhouse = get_client()
++            # Убедиться, что целевая таблица существует, ДО создания сеанса.
++            clickhouse.execute("SELECT 1 FROM welding.samples LIMIT 1")
++        except Exception as exc:
++            raise CommandError(f"ClickHouse недоступен: {exc}") from exc
++
++        with transaction.atomic():
++            session = WeldingSession.objects.create(
++                external_id=sid,
++                equipment=equipment,
++                welder=Welder.objects.filter(is_active=True).first(),
++                mode=WeldingSession.Mode.TRIAL,
++                started_at=started,
++                finished_at=finished,
++            )
++            arc = ArcRun.objects.create(
++                session=session, started_at=started, finished_at=finished,
++                current_avg=Decimal(str(round(sum(currents) / len(currents), 1))),
++                current_min=Decimal(str(round(min(currents), 1))),
++                current_max=Decimal(str(round(max(currents), 1))),
++                voltage_avg=Decimal(str(round(sum(volts) / len(volts), 1))),
++                pulse_freq=Decimal(str(frequency)),
++                telemetry_complete=True,
++            )
++            records = [
++                (arc.id, sid, equipment.node_id or "demo", started + timedelta(seconds=t),
++                 i, i, i, u)
++                for t, i, u in raw
++            ]
++            try:
++                clickhouse.execute(
++                    "INSERT INTO welding.samples "
++                    "(arc_id, session_id, node, at, i_avg, i_min, i_max, u_avg) VALUES", records,
++                )
++            except Exception as exc:
++                raise CommandError(f"Не удалось записать замеры в ClickHouse: {exc}") from exc
++
++        self.stdout.write(self.style.SUCCESS(
++            f"Готово: сеанс {session.id}, оборудование {equipment.name} (ID {equipment.id}); "
++            f"{len(raw)} точек по {SAMPLE_HZ} Гц."
++        ))
++        self.stdout.write(f"Имитация: {BASE_A:g}–{PEAK_A:g} А, {frequency:g} Гц, {seconds} с, режим «Отработка»")
++        self.stdout.write(f"Открыть в портале: /telemetry/equipment/{equipment.id}?session={session.id}")
++        self.stdout.write("Очистить только эти демосеансы: python manage.py seed_pulse_telemetry --clear")
++
++    def clear(self):
++        qs = WeldingSession.objects.filter(external_id__startswith=PREFIX)
++        ids = list(qs.values_list("external_id", flat=True))
++        if not ids:
++            self.stdout.write("Демоимпульсы отсутствуют")
++            return
++        try:
++            # Не трогаем чужие записи. Дождаться удаления из ClickHouse,
++            # прежде чем удалить сеансы из PostgreSQL.
++            get_client().execute(
++                "ALTER TABLE welding.samples DELETE WHERE session_id IN %(ids)s",
++                {"ids": tuple(ids)}, settings={"mutations_sync": 1},
++            )
++        except Exception as exc:
++            raise CommandError(f"ClickHouse: очистка не выполнена, сеансы сохранены: {exc}") from exc
++        count, _ = qs.delete()
++        self.stdout.write(self.style.SUCCESS(f"Демосеансы удалены: {len(ids)} (связанных записей {count})"))
+diff --git a/backend/apps/demo/pulse_waveform.py b/backend/apps/demo/pulse_waveform.py
+new file mode 100644
+index 0000000..e629abd
+--- /dev/null
++++ b/backend/apps/demo/pulse_waveform.py
+@@ -0,0 +1,38 @@
++"""Детерминированный тестовый импульс для проверки графика, НЕ режим сварки.
++
++Искусственная трапеция (не осциллограмма EWM): при 1 Гц и шаге 100 мс
++можно увидеть и фронты, и плато, и базовый ток. Реальная аппаратная
++телеметрия может содержать гораздо более высокие частоты.
++"""
++
++import math
++from typing import Iterator
++
++SAMPLE_HZ = 10
++BASE_A = 70.0
++PEAK_A = 220.0
++FREQUENCY_HZ = 1.0
++
++
++def current_at(seconds: float, frequency_hz: float = FREQUENCY_HZ) -> float:
++    """Трапецеидальный импульс: подъём 10%, плато 25%, спад 10%."""
++    phase = (seconds * frequency_hz) % 1.0
++    delta = PEAK_A - BASE_A
++    if phase < 0.10:
++        return BASE_A + delta * phase / 0.10
++    if phase < 0.35:
++        return PEAK_A
++    if phase < 0.45:
++        return PEAK_A - delta * (phase - 0.35) / 0.10
++    return BASE_A
++
++
++def samples(seconds: int = 60, frequency_hz: float = FREQUENCY_HZ) -> Iterator[tuple[float, float, float]]:
++    """(смещение, ток, напряжение); 10 независимых замеров в секунду."""
++    for index in range(seconds * SAMPLE_HZ):
++        t = index / SAMPLE_HZ
++        current = current_at(t, frequency_hz)
++        # Малый детерминированный шум для более правдоподобного графика.
++        current += 0.6 * math.sin(index * 2.1)
++        voltage = 10.8 + (current - BASE_A) / (PEAK_A - BASE_A) * 2.4 + 0.05 * math.cos(index)
++        yield t, round(current, 2), round(voltage, 2)
+diff --git a/backend/apps/demo/test_pulse_waveform.py b/backend/apps/demo/test_pulse_waveform.py
+new file mode 100644
+index 0000000..267045d
+--- /dev/null
++++ b/backend/apps/demo/test_pulse_waveform.py
+@@ -0,0 +1,31 @@
++"""Чистые unit-тесты модели импульса, без БД и Django."""
++import unittest
++
++from apps.demo.pulse_waveform import current_at, samples, BASE_A, PEAK_A, SAMPLE_HZ
++
++
++class PulseWaveformTests(unittest.TestCase):
++    def test_base_and_peak_are_visible_in_a_period(self):
++        values = [current_at(i / SAMPLE_HZ) for i in range(SAMPLE_HZ)]
++        self.assertAlmostEqual(min(values), BASE_A)
++        self.assertAlmostEqual(max(values), PEAK_A)
++
++    def test_one_minute_contains_expected_number_of_points(self):
++        data = list(samples(60))
++        self.assertEqual(len(data), 600)
++        self.assertEqual(data[0][0], 0)
++        self.assertAlmostEqual(data[-1][0], 59.9)
++
++    def test_peak_is_not_lost_before_database(self):
++        data = list(samples(5))
++        readings = [row[1] for row in data]
++        self.assertGreater(max(readings), 215)
++        self.assertLess(min(readings), 75)
++
++    def test_other_frequency(self):
++        self.assertAlmostEqual(current_at(0.1, 2), PEAK_A)
++        self.assertAlmostEqual(current_at(0.4, 2), BASE_A)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/collector/node_stub.py b/collector/node_stub.py
+index 4e41f80..b8882d2 100644
+--- a/collector/node_stub.py
++++ b/collector/node_stub.py
+@@ -9,17 +9,18 @@
+ # Запуск рядом с приёмником, в его контейнере:
+ #   docker compose exec collector python node_stub.py         порт 80
+ #   docker compose exec collector python node_stub.py 8091    другой порт
++#   docker compose exec collector python node_stub.py --pulse
++#     импульсы первой дуги 70–220 А с частотой 0.25 Гц
+ # Адрес узла в справочнике для такого запуска — 127.0.0.1 (порт 80).
+ # Только стандартная библиотека: ставить ничего не нужно.
+ 
++import argparse
+ import json
+ import math
+ import random
+-import sys
+ import time
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ 
+-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 80
+ WELDER_UID = "0080A182"
+ 
+ # (секунд, карта приложена, дуга, ток, напряжение, подпись)
+@@ -37,6 +38,26 @@ STARTED = time.monotonic()
+ # просадка тока на втором участке: с 20-й по 23-ю секунду
+ DIP_FROM, DIP_TO, DIP_CURRENT = 20, 23, 118
+ 
++# Для живого демо частота намеренно 0.25 Гц: при POLL_HZ=2
++# Collector видит 8 замеров за период. Настоящие быстрые импульсы
++# этим способом достоверно не воспроизвести.
++PULSE_HZ = 0.25
++PULSE_BASE_A = 70.0
++PULSE_PEAK_A = 220.0
++
++
++def pulse_amperes(seconds: float) -> float:
++    """Тестовый трапецеидальный импульс: фронт, пик, спад, базовый ток."""
++    phase = (seconds * PULSE_HZ) % 1.0
++    delta = PULSE_PEAK_A - PULSE_BASE_A
++    if phase < 0.10:
++        return PULSE_BASE_A + delta * (phase / 0.10)
++    if phase < 0.35:
++        return PULSE_PEAK_A
++    if phase < 0.45:
++        return PULSE_PEAK_A - delta * ((phase - 0.35) / 0.10)
++    return PULSE_BASE_A
++
+ 
+ def current_step():
+     t = (time.monotonic() - STARTED) % CYCLE
+@@ -51,7 +72,8 @@ def current_step():
+ class Node:
+     """Состояние как у прошивки: счётчики и статистика текущего участка."""
+ 
+-    def __init__(self):
++    def __init__(self, pulse=False):
++        self.pulse = pulse
+         self.n = 0
+         self.na = 0
+         self.pc = 0
+@@ -64,16 +86,22 @@ class Node:
+         if not arc:
+             return random.uniform(0, 0.4), random.uniform(0, 0.3)
+         # медленный дрейф руки сварщика и шум источника
+-        a = i_base + 2.0 * math.sin(into / 7.0) + random.gauss(0, 2.5)
+-        # поджиг: первые полсекунды ток растёт до рабочего
+-        if into < 0.5:
+-            a = 60 + (a - 60) * into / 0.5
++        pulsed = self.pulse and step[5] == "дуга, корень"
++        if pulsed:
++            # Отдельный участок с отчётливо видимыми пиками для live-графика.
++            a = pulse_amperes(into) + random.gauss(0, 0.7)
++        else:
++            a = i_base + 2.0 * math.sin(into / 7.0) + random.gauss(0, 2.5)
++            if into < 0.5:
++                a = 60 + (a - 60) * into / 0.5
+         if step[5] == "дуга, заполнение" and DIP_FROM <= into < DIP_TO:
+             a = DIP_CURRENT + random.gauss(0, 1.5)
+         # редкий короткий выброс — бывает при касании присадкой
+         if random.random() < 0.004:
+             a += random.choice((-1, 1)) * random.uniform(12, 20)
+-        v = u_base + (a - i_base) * 0.01 + random.gauss(0, 0.15)
++        # Демо-напряжение растёт во время импульса, как упрощённая модель.
++        v = (11.0 + (a - PULSE_BASE_A) * 0.014 if pulsed
++             else u_base + (a - i_base) * 0.01) + random.gauss(0, 0.15)
+         return a, v
+ 
+     def step(self):
+@@ -133,7 +161,14 @@ class Handler(BaseHTTPRequestHandler):
+ 
+ 
+ if __name__ == "__main__":
+-    print(f"имитатор узла: http://0.0.0.0:{PORT}/api/state, сценарий {CYCLE} с по кругу:")
++    parser = argparse.ArgumentParser(description="Имитатор сварочного узла для HTTP-опроса")
++    parser.add_argument("port", nargs="?", type=int, default=80)
++    parser.add_argument("--pulse", action="store_true", help="медленные импульсы 70–220 А на первом участке дуги")
++    args = parser.parse_args()
++    NODE.pulse = args.pulse
++    print(f"имитатор узла: http://0.0.0.0:{args.port}/api/state, сценарий {CYCLE} с по кругу:", flush=True)
++    if args.pulse:
++        print(f"  ИМПУЛЬСНОЕ ДЕМО: {PULSE_HZ} Гц, {PULSE_BASE_A:g}–{PULSE_PEAK_A:g} А (первая дуга)", flush=True)
+     for seconds, *_, label in SCENARIO:
+-        print(f"  {seconds:>3} с  {label}")
+-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
++        print(f"  {seconds:>3} с  {label}", flush=True)
++    ThreadingHTTPServer(("0.0.0.0", args.port), Handler).serve_forever()
+diff --git a/collector/test_node_stub_pulse.py b/collector/test_node_stub_pulse.py
+new file mode 100644
+index 0000000..3ff940e
+--- /dev/null
++++ b/collector/test_node_stub_pulse.py
+@@ -0,0 +1,27 @@
++"""Тесты импульсного демо, не запускают HTTP-сервер и аппаратуру."""
++import unittest
++from node_stub import Node, SCENARIO, PULSE_BASE_A, PULSE_PEAK_A, pulse_amperes
++
++
++class NodeStubPulseTests(unittest.TestCase):
++    def test_wave_reaches_peak_and_base(self):
++        values = [pulse_amperes(i * 0.5) for i in range(8)]
++        self.assertAlmostEqual(max(values), PULSE_PEAK_A)
++        self.assertAlmostEqual(min(values), PULSE_BASE_A)
++
++    def test_pulsed_arc_has_different_current_levels(self):
++        node = Node(pulse=True)
++        peak, _ = node.reading(SCENARIO[2], 0.5)
++        base, _ = node.reading(SCENARIO[2], 2.0)
++        self.assertGreater(peak, 205)
++        self.assertLess(base, 85)
++
++    def test_regular_mode_remains_available(self):
++        node = Node(pulse=False)
++        current, _ = node.reading(SCENARIO[2], 1.0)
++        self.assertGreater(current, 120)
++        self.assertLess(current, 180)
++
++
++if __name__ == '__main__':
++    unittest.main()

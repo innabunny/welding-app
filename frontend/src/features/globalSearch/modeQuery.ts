@@ -91,3 +91,40 @@ export function parseModeQuery(query: string): ModeQuery | null {
     processAssumed: assumed,
   }
 }
+
+/**
+ * Только ПОДСКАЗКА для опечаток в известных словах о способе сварки.
+ * Мы не исправляем ввод молча и не подменяем технологию.
+ */
+const PROCESS_WORDS = [
+  'неплавящимся', 'неплавящего', 'неплавящим', 'неплавящей',
+  'аргонодуговая', 'аргонодуговой', 'аргонодуговую',
+  'полуавтоматическая', 'полуавтоматической',
+  'плазменная', 'плазменной',
+] as const
+
+function editDistanceUpToOne(a: string, b: string): boolean {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false
+  let i = 0
+  let j = 0
+  let edits = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue }
+    if (++edits > 1) return false
+    if (a.length > b.length) i++
+    else if (a.length < b.length) j++
+    else { i++; j++ }
+  }
+  return edits + Number(i < a.length || j < b.length) === 1
+}
+
+export function suggestProcessTerm(query: string): { original: string; correction: string } | null {
+  for (const original of query.match(/\p{L}{7,}/gu) ?? []) {
+    const word = original.toLocaleLowerCase('ru-RU')
+    if (PROCESS_WORDS.some((term) => term === word)) continue
+    const matches = PROCESS_WORDS.filter((term) => term.slice(0, 4) === word.slice(0, 4)
+      && editDistanceUpToOne(word, term))
+    if (matches.length === 1) return { original, correction: matches[0] ?? '' }
+  }
+  return null
+}

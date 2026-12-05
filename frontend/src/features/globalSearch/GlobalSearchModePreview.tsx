@@ -8,6 +8,7 @@ interface Props {
   isLoading: boolean
   isError: boolean
   onOpenCard: (path: string) => void
+  onSelectMaterial: (material: string) => void
 }
 
 function range(min: number | string | null, max: number | string | null, unit: string): string {
@@ -22,7 +23,7 @@ function range(min: number | string | null, max: number | string | null, unit: s
 }
 
 /** Режимы — только значения из карты, никакой выдуманной статистики. */
-export function GlobalSearchModePreview({ query, data, isLoading, isError, onOpenCard }: Props) {
+export function GlobalSearchModePreview({ query, data, isLoading, isError, onOpenCard, onSelectMaterial }: Props) {
   const missing = [
     !query.process && 'способ сварки (например, TIG)',
     !query.material && 'марку материала (например, 12Х18Н10Т)',
@@ -48,8 +49,21 @@ export function GlobalSearchModePreview({ query, data, isLoading, isError, onOpe
   if (!data?.source) {
     return (
       <div className="rounded-control border border-border bg-surface-2/50 p-5 text-base text-text">
-        <p className="font-semibold">Точного совпадения в базе нет</p>
-        <p className="mt-2 text-sm text-muted">Для выбранных способа, марки материала и толщины нет карты с заполненными параметрами проходов. Другие материалы и толщины автоматически не подставляем.</p>
+        <p className="font-semibold">{data?.materialRecognized === false ? 'Марка не найдена в справочнике' : 'Точного совпадения в базе нет'}</p>
+        <p className="mt-2 text-sm text-muted">{data?.materialRecognized === false
+          ? 'Проверьте обозначение материала. Мы не заменяем марки автоматически.'
+          : 'Для выбранных способа, марки материала и толщины нет карты с заполненными параметрами проходов. Другие материалы и толщины автоматически не подставляем.'}</p>
+        {Boolean(data?.suggestedMaterials?.length) && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <span className="text-sm text-muted">Возможно, имелось в виду:</span>
+            {data?.suggestedMaterials?.map((mark) => (
+              <button type="button" key={mark} onClick={() => onSelectMaterial(mark)}
+                className="cursor-pointer rounded-control border border-primary/40 px-3 py-1.5 text-sm text-primary hover:bg-primary-soft">
+                {mark}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     )
   }

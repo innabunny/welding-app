@@ -11,6 +11,7 @@
 """
 
 import re
+from difflib import SequenceMatcher
 from decimal import Decimal
 
 from apps.materials.models import Material
@@ -109,6 +110,63 @@ def _find_material(query: str) -> tuple[str, int, int] | None:
     if found is None:
         return None
     return found[2], found[3], found[4]
+
+
+
+def _material_lookup_key(text: str) -> str:
+    """Нормализация для СОПОСТАВЛЕНИЯ целого обозначения, не поиска позиции.
+
+    Знак дефиса и латинские двойники нормализуются, но дефис не удаляем:
+    ВНС-16 и ВНС16 не объявляем одинаковыми марками автоматически.
+    """
+    return _mark_key(re.sub(r"[‐‑‒–—−]", "-", text.strip()))
+
+
+def resolve_material_mark(value: str) -> tuple[int, str] | None:
+    """Найти единственный материал по точной марке или её обозначению в скобках.
+
+    Совпадение проверяем по *целому* обозначению, а не по его фрагменту.
+    Если одинаковый псевдоним встретился у двух разных материалов,
+    ничего не выбираем без подтверждения технолога.
+    """
+    needle = _material_lookup_key(value)
+    if len(needle) < 3:
+        return None
+    matches = {
+        material_id: marka
+        for material_id, marka in Material.objects.values_list("id", "marka")
+        if any(_material_lookup_key(alias) == needle for alias in _mark_names(marka))
+    }
+    if len(matches) != 1:
+        return None
+    return next(iter(matches.items()))
+
+
+def suggest_material_marks(value: str, *, limit: int = 3) -> list[str]:
+    """Предлагает возможные исправления опечаток, НИКОГДА не подменяет марку.
+
+    Сравниваем только с реальными обозначениями из справочника (включая
+    официальное сокращение в скобках). Возвращаем близкое к введённому
+    имя, чтобы пользователь сам решил, подходит ли предложенное исправление.
+    """
+    needle = _material_lookup_key(value)
+    if len(needle) < 4 or len(needle) > 100 or any(char.isspace() for char in needle):
+        return []
+    if resolve_material_mark(value) is not None:
+        return []
+
+    results: list[tuple[float, str]] = []
+    for marka in Material.objects.values_list("marka", flat=True):
+        best = max(
+            ((SequenceMatcher(None, needle, _material_lookup_key(alias)).ratio(), alias)
+             for alias in _mark_names(marka)),
+            default=(0.0, ""),
+        )
+        if best[0] >= 0.75:
+            results.append(best)
+
+    results.sort(key=lambda item: (-item[0], item[1]))
+    return list(dict.fromkeys(alias for _, alias in results))[:limit]
 
 
 def material_ids_containing(fragment: str) -> list[int]:

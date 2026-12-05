@@ -13,13 +13,13 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate } from 'react-router'
-import { fetchModePreview, fetchWeldingCards } from '@/shared/api/weldingCards'
+import { fetchMaterialSuggestions, fetchModePreview, fetchWeldingCards } from '@/shared/api/weldingCards'
 import { fetchParts } from '@/shared/api/technology'
 import { fetchWeldList } from '@/shared/api/welding'
 import { paths } from '@/layouts/navigation'
 import { GlobalSearchResults, type GlobalSearchGroup } from './GlobalSearchResults'
 import { prepareGlobalSearchQuery } from './query'
-import { parseModeQuery } from './modeQuery'
+import { parseModeQuery, suggestProcessTerm } from './modeQuery'
 import { GlobalSearchModePreview } from './GlobalSearchModePreview'
 
 
@@ -52,6 +52,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
   // Марки, числовые значения и номера при этом НЕ изменяем.
   const searchText = prepareGlobalSearchQuery(debouncedQuery)
   const modeQuery = parseModeQuery(trimmedQuery)
+  const processCorrection = suggestProcessTerm(trimmedQuery)
   const stableModeQuery = parseModeQuery(debouncedQuery)
   const modeReady = Boolean(stableModeQuery?.process && stableModeQuery.material && stableModeQuery.thickness)
   const enabled = !modeQuery && searchText.length >= 2 && canSearch
@@ -130,6 +131,28 @@ export function GlobalSearchDialog({ onClose }: Props) {
     trimmedQuery !== debouncedQuery || (modeQuery ? (modeReady && mode.isPending) : (cards.isPending || parts.isPending || welds.isPending))
   )
   const hasError = cards.isError || parts.isError || welds.isError
+  // Для обычного поиска предлагаем исправление ОДНОЙ технической марки,
+  // только когда ни один источник не нашёл совпадений.
+  const materialSuggestions = useQuery({
+    queryKey: ['global-search', 'material-suggestions', searchText],
+    queryFn: () => fetchMaterialSuggestions(searchText),
+    enabled: canSearch && !modeQuery && !searching && !hasError
+      && results.length === 0 && searchText.length >= 4
+      && !/\s/u.test(searchText) && trimmedQuery === debouncedQuery,
+    staleTime: 30_000,
+    retry: 1,
+  })
+
+  function selectSuggestedMaterial(suggestion: string) {
+    if (!modeQuery?.material) return
+    // Приводим только типографские дефисы; сам пользователь подтверждает
+    // замену, после клика заново запускается обычный пайплайн поиска.
+    const normalized = query.replace(/[‐‑‒–—−]/gu, '-')
+    const escaped = modeQuery.material.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    setQuery(normalized.replace(new RegExp(escaped, 'iu'), suggestion))
+    setActiveIndex(0)
+    inputRef.current?.focus()
+  }
 
   useEffect(() => {
     const oldOverflow = document.body.style.overflow
@@ -292,6 +315,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
                 isLoading={mode.isPending && modeReady}
                 isError={mode.isError}
                 onOpenCard={goTo}
+                onSelectMaterial={selectSuggestedMaterial}
               />
             </div>
           )}
@@ -314,12 +338,41 @@ export function GlobalSearchDialog({ onClose }: Props) {
           )}
 
           {canSearch && !modeQuery && !searching && (!hasError || results.length > 0) && (
-            <GlobalSearchResults
-              groups={groups}
-              activeIndex={activeIndex}
-              onHover={setActiveIndex}
-              onSelect={goTo}
-            />
+            <>
+              <GlobalSearchResults
+                groups={groups}
+                activeIndex={activeIndex}
+                onHover={setActiveIndex}
+                onSelect={goTo}
+              />
+              {Boolean(materialSuggestions.data?.length) && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-control border border-border p-3 text-sm text-muted">
+                  <span>Возможно, вы имели в виду:</span>
+                  {materialSuggestions.data?.map((mark) => (
+                    <button type="button" key={mark}
+                      onClick={() => { setQuery(mark); setActiveIndex(0); inputRef.current?.focus() }}
+                      className="cursor-pointer rounded-control border border-primary/40 px-3 py-1.5 text-primary hover:bg-primary-soft">
+                      {mark}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+          {canSearch && !searching && processCorrection && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-control border border-border p-3 text-sm text-muted">
+              Возможно, опечатка в названии способа:
+              <button type="button"
+                className="cursor-pointer rounded-control border border-primary/40 px-3 py-1.5 text-primary hover:bg-primary-soft"
+                onClick={() => {
+                  setQuery(query.replace(processCorrection.original, processCorrection.correction))
+                  setActiveIndex(0)
+                  inputRef.current?.focus()
+                }}
+              >
+                {processCorrection.correction}
+              </button>
+            </div>
           )}
         </div>
 

@@ -108,6 +108,7 @@ export function useTelemetrySocket(node: string | null | undefined): TelemetrySo
     let retryTimer: number | undefined
     let delay = RETRY_FIRST_MS
     let stopped = false
+    const arcByNode = new Map<string, boolean>()
 
     const update = (fn: (prev: TelemetrySocket) => TelemetrySocket) =>
       setState((prev) => ({ target, data: fn(prev.target === target ? prev.data : EMPTY) }))
@@ -132,6 +133,13 @@ export function useTelemetrySocket(node: string | null | undefined): TelemetrySo
         if (msg.kind === 'tick') {
           const received: ReceivedTick = { ...msg.tick, receivedAt: Date.now() }
           update((prev) => ({ ...prev, ticks: { ...prev.ticks, [received.node]: received } }))
+          const wasArc = arcByNode.get(received.node)
+          // При начале/окончании дуги сразу перечитываем счётчик с сервера.
+          // Обычные замеры не инициируют HTTP-запросы.
+          if (wasArc !== received.arc) {
+            arcByNode.set(received.node, received.arc)
+            if (wasArc !== undefined || received.arc) refreshLists()
+          }
           return
         }
         update((prev) => ({ ...prev, lastEvent: msg.event }))
@@ -143,10 +151,10 @@ export function useTelemetrySocket(node: string | null | undefined): TelemetrySo
         if (stopped) return
         // не вошёл — это не обрыв сети, переподключение не поможет
         if (e.code === CLOSE_UNAUTHORIZED) {
-          update((prev) => ({ ...prev, status: 'unauthorized' }))
+          update((prev) => ({ ...prev, status: 'unauthorized', ticks: {} }))
           return
         }
-        update((prev) => ({ ...prev, status: 'reconnecting' }))
+        update((prev) => ({ ...prev, status: 'reconnecting', ticks: {} }))
         retryTimer = window.setTimeout(connect, delay)
         delay = Math.min(delay * 2, RETRY_MAX_MS)
       }

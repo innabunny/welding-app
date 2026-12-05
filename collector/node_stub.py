@@ -9,17 +9,18 @@
 # Запуск рядом с приёмником, в его контейнере:
 #   docker compose exec collector python node_stub.py         порт 80
 #   docker compose exec collector python node_stub.py 8091    другой порт
+#   docker compose exec collector python node_stub.py --pulse
+#     импульсы первой дуги 70–220 А с частотой 0.25 Гц
 # Адрес узла в справочнике для такого запуска — 127.0.0.1 (порт 80).
 # Только стандартная библиотека: ставить ничего не нужно.
 
+import argparse
 import json
 import math
 import random
-import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 80
 WELDER_UID = "0080A182"
 
 # (секунд, карта приложена, дуга, ток, напряжение, подпись)
@@ -37,6 +38,26 @@ STARTED = time.monotonic()
 # просадка тока на втором участке: с 20-й по 23-ю секунду
 DIP_FROM, DIP_TO, DIP_CURRENT = 20, 23, 118
 
+# Для живого демо частота намеренно 0.25 Гц: при POLL_HZ=2
+# Collector видит 8 замеров за период. Настоящие быстрые импульсы
+# этим способом достоверно не воспроизвести.
+PULSE_HZ = 0.25
+PULSE_BASE_A = 70.0
+PULSE_PEAK_A = 220.0
+
+
+def pulse_amperes(seconds: float) -> float:
+    """Тестовый трапецеидальный импульс: фронт, пик, спад, базовый ток."""
+    phase = (seconds * PULSE_HZ) % 1.0
+    delta = PULSE_PEAK_A - PULSE_BASE_A
+    if phase < 0.10:
+        return PULSE_BASE_A + delta * (phase / 0.10)
+    if phase < 0.35:
+        return PULSE_PEAK_A
+    if phase < 0.45:
+        return PULSE_PEAK_A - delta * ((phase - 0.35) / 0.10)
+    return PULSE_BASE_A
+
 
 def current_step():
     t = (time.monotonic() - STARTED) % CYCLE
@@ -51,7 +72,8 @@ def current_step():
 class Node:
     """Состояние как у прошивки: счётчики и статистика текущего участка."""
 
-    def __init__(self):
+    def __init__(self, pulse=False):
+        self.pulse = pulse
         self.n = 0
         self.na = 0
         self.pc = 0
@@ -64,16 +86,22 @@ class Node:
         if not arc:
             return random.uniform(0, 0.4), random.uniform(0, 0.3)
         # медленный дрейф руки сварщика и шум источника
-        a = i_base + 2.0 * math.sin(into / 7.0) + random.gauss(0, 2.5)
-        # поджиг: первые полсекунды ток растёт до рабочего
-        if into < 0.5:
-            a = 60 + (a - 60) * into / 0.5
+        pulsed = self.pulse and step[5] == "дуга, корень"
+        if pulsed:
+            # Отдельный участок с отчётливо видимыми пиками для live-графика.
+            a = pulse_amperes(into) + random.gauss(0, 0.7)
+        else:
+            a = i_base + 2.0 * math.sin(into / 7.0) + random.gauss(0, 2.5)
+            if into < 0.5:
+                a = 60 + (a - 60) * into / 0.5
         if step[5] == "дуга, заполнение" and DIP_FROM <= into < DIP_TO:
             a = DIP_CURRENT + random.gauss(0, 1.5)
         # редкий короткий выброс — бывает при касании присадкой
         if random.random() < 0.004:
             a += random.choice((-1, 1)) * random.uniform(12, 20)
-        v = u_base + (a - i_base) * 0.01 + random.gauss(0, 0.15)
+        # Демо-напряжение растёт во время импульса, как упрощённая модель.
+        v = (11.0 + (a - PULSE_BASE_A) * 0.014 if pulsed
+             else u_base + (a - i_base) * 0.01) + random.gauss(0, 0.15)
         return a, v
 
     def step(self):
@@ -133,7 +161,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"имитатор узла: http://0.0.0.0:{PORT}/api/state, сценарий {CYCLE} с по кругу:")
+    parser = argparse.ArgumentParser(description="Имитатор сварочного узла для HTTP-опроса")
+    parser.add_argument("port", nargs="?", type=int, default=80)
+    parser.add_argument("--pulse", action="store_true", help="медленные импульсы 70–220 А на первом участке дуги")
+    args = parser.parse_args()
+    NODE.pulse = args.pulse
+    print(f"имитатор узла: http://0.0.0.0:{args.port}/api/state, сценарий {CYCLE} с по кругу:", flush=True)
+    if args.pulse:
+        print(f"  ИМПУЛЬСНОЕ ДЕМО: {PULSE_HZ} Гц, {PULSE_BASE_A:g}–{PULSE_PEAK_A:g} А (первая дуга)", flush=True)
     for seconds, *_, label in SCENARIO:
-        print(f"  {seconds:>3} с  {label}")
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+        print(f"  {seconds:>3} с  {label}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", args.port), Handler).serve_forever()

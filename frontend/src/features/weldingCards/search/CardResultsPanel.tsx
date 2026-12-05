@@ -50,10 +50,11 @@ export function CardResultsPanel({
       style={panelHeight === null ? undefined : { height: panelHeight }}
       className="relative min-h-[220px] overflow-hidden rounded-control border border-border bg-surface"
     >
-      {/* Если строк много, прокручиваем их внутри рассчитанной области. */}
+      {/* Одна область прокрутки для обеих осей: так шапка таблицы остаётся
+          закреплённой при вертикальном скролле, а узкий экран скроллится по X. */}
       <div
         inert={isBusy}
-        className="h-full overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"
+        className="h-full overflow-auto overscroll-contain [scrollbar-gutter:stable]"
       >
         <div
           className={

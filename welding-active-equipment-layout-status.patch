@@ -1,0 +1,421 @@
+diff --git a/frontend/src/features/telemetry/ActiveTable.tsx b/frontend/src/features/telemetry/ActiveTable.tsx
+index 9ccfc47..06c1286 100644
+--- a/frontend/src/features/telemetry/ActiveTable.tsx
++++ b/frontend/src/features/telemetry/ActiveTable.tsx
+@@ -8,12 +8,12 @@ import { isFresh, type Post } from './posts'
+ import { arcClockSeconds, updateArcClock, type ArcClock } from './arcClock'
+ import { equipmentPath } from './routes'
+ 
+-const TH = 'label whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-muted'
++const TH = 'label px-3 py-2 text-left text-xs font-semibold text-muted'
+ 
+ /** Только моментальное значение из WebSocket; нет средней величины за проход. */
+ function LiveParameter({ label, value, out }: { label: string; value: number | null; out: boolean }) {
+   return (
+-    <div className="w-[92px] shrink-0">
++    <div className="w-[90px] shrink-0">
+       <span className="block whitespace-nowrap text-xs text-muted">{label}</span>
+       <span className={cn('block font-mono text-[20px] font-semibold leading-tight tabular-nums',
+         value === null ? 'text-muted' : out ? 'text-crit' : 'text-fg')}
+@@ -69,27 +69,30 @@ interface Props {
+   posts: Post[]
+   /** сколько варит всего, без учёта вкладки */
+   inWork: number
++  welding: number
+   total: number
+   idle: number
++  noData: number
+   offline: number
+   emptyText?: string
+   now: number
+   sessionsUpdatedAt: number
+ }
+ 
+-export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, now, sessionsUpdatedAt }: Props) {
++export function ActiveTable({ posts, inWork, welding, total, idle, noData, offline, emptyText, now, sessionsUpdatedAt }: Props) {
+   const navigate = useNavigate()
+   return (
+     <section aria-label="Оборудование в работе" className="flex flex-col gap-3">
+       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+         <h2 className="label text-[16px] text-fg">
+-          Оборудование в работе{' '}
++          Посты телеметрии{' '}
+           <span className="tnum font-mono text-fg2">
+-            · {inWork} из {total}
++            · {total}
+           </span>
+         </h2>
+         <span className="tnum text-[14px] text-muted">
+-          простаивает {idle}
++          варит {welding} · открыто сеансов {inWork} · на связи без сеанса {idle}
++          {noData > 0 && ` · нет данных узла ${noData}`}
+           {offline > 0 && ` · нет связи ${offline}`}
+         </span>
+       </div>
+@@ -99,18 +102,18 @@ export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, no
+         </p>
+       ) : (
+         <div className="overflow-x-auto rounded-[8px] ring-1 ring-line">
+-          <table className="tnum w-full min-w-[1360px] table-fixed border-collapse bg-panel text-[15px]">
++          <table className="tnum w-full min-w-[1180px] table-fixed border-collapse bg-panel text-[15px]">
+             <colgroup>
+-              <col className="w-[210px]" />
+-              <col className="w-[154px]" />
+-              <col className="w-[95px]" />
+-              <col className="w-[142px]" />
+-              <col className="w-[100px]" />
+-              <col className="w-[170px]" />
+-              <col className="w-[225px]" />
+-              <col className="w-[140px]" />
+-              <col className="w-[92px]" />
+-              <col className="w-[32px]" />
++              <col className="w-[15%]" />
++              <col className="w-[13%]" />
++              <col className="w-[7%]" />
++              <col className="w-[10%]" />
++              <col className="w-[7%]" />
++              <col className="w-[12%]" />
++              <col className="w-[18%]" />
++              <col className="w-[11%]" />
++              <col className="w-[5%]" />
++              <col className="w-[2%]" />
+             </colgroup>
+             <thead className="bg-panel2">
+               <tr>
+@@ -152,7 +155,7 @@ export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, no
+                               ev.stopPropagation()
+                               open()
+                             }}
+-                            className="whitespace-nowrap text-left font-cond text-[16px] font-semibold text-fg hover:underline"
++                            className="text-left font-cond text-[16px] font-semibold text-fg hover:underline"
+                           >
+                             {e.name}
+                           </button>
+@@ -164,7 +167,7 @@ export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, no
+                       </div>
+                     </td>
+                     <td className="px-3 py-3">
+-                      <StateCell status={post.status} />
++                      <StateCell post={post} />
+                       <div className="mt-1 font-mono text-xs text-muted">{e.nodeId}</div>
+                     </td>
+                     <td className="px-3 py-3">
+@@ -194,7 +197,7 @@ export function ActiveTable({ posts, inWork, total, idle, offline, emptyText, no
+                     </td>
+                     <td className="whitespace-nowrap px-3 py-3"><ArcTime post={post} now={now} sessionsUpdatedAt={sessionsUpdatedAt} /></td>
+                     <td className="px-3 py-3">
+-                      <div className="flex flex-nowrap gap-3" title="Текущие показания из WebSocket, не средние за проход">
++                      <div className="flex flex-nowrap gap-2" title="Текущие показания из WebSocket, не средние за проход">
+                         <LiveParameter label="Ток, А" value={tick?.i ?? null} out={post.iFit === 'out'} />
+                         <LiveParameter label="Напряжение, В" value={tick?.u ?? null} out={post.uFit === 'out'} />
+                       </div>
+diff --git a/frontend/src/features/telemetry/Badges.tsx b/frontend/src/features/telemetry/Badges.tsx
+index 5e5287a..f88fd52 100644
+--- a/frontend/src/features/telemetry/Badges.tsx
++++ b/frontend/src/features/telemetry/Badges.tsx
+@@ -4,7 +4,8 @@
+ import { CircleAlert, CircleCheck, CircleDashed, CircleMinus, CirclePause, FileText, Radio, Spline, WifiOff, Wrench, Zap } from 'lucide-react'
+ import type { ReactNode } from 'react'
+ import { cn } from '@/shared/lib/cn'
+-import type { PostStatus, Tolerance } from './posts'
++import type { Post, PostStatus, Tolerance } from './posts'
++import { equipmentStateLabel } from './stateDisplay'
+ 
+ const MODE: Record<string, { label: string; cls: string; icon: ReactNode }> = {
+   'по техпроцессу': { label: 'По техкарте', cls: 'bg-panel2 text-fg ring-fg2/40', icon: <FileText /> },
+@@ -82,20 +83,32 @@ export function PostStateChip({ status, size = 'md' }: { status: PostStatus; siz
+ 
+ const STATE: Record<PostStatus, { label: string; cls: string; icon: ReactNode }> = {
+   arc: { label: 'Варит', cls: 'bg-arc/10 text-arc ring-arc/40', icon: <span className="arc-dot inline-block size-2 rounded-full bg-arc" /> },
+-  standby: { label: 'Режим ожидания', cls: 'bg-panel2 text-fg ring-fg2/40', icon: <CirclePause /> },
+-  session: { label: 'Режим ожидания', cls: 'bg-panel2 text-fg ring-fg2/40', icon: <CirclePause /> },
++  standby: { label: 'Ожидание', cls: 'bg-panel2 text-fg ring-fg2/40', icon: <CirclePause /> },
++  session: { label: 'Нет данных', cls: 'bg-warn/10 text-warn ring-warn/40', icon: <CircleAlert /> },
+   free: { label: 'На связи', cls: 'bg-ok-bg text-ok ring-ok/40', icon: <Radio /> },
+   offline: { label: 'Нет связи', cls: 'bg-panel2 text-muted ring-line', icon: <WifiOff /> },
+-  'no-node': { label: 'Узел не заведён', cls: 'bg-panel2 text-muted ring-line', icon: <CircleDashed /> },
++  'no-node': { label: 'Нет данных узла', cls: 'bg-panel2 text-muted ring-line', icon: <CircleDashed /> },
+ }
+ 
+-/** Состояние поста в строке списка: варит / ожидание / на связи / нет связи / узел не заведён */
+-export function StateCell({ status }: { status: PostStatus }) {
+-  const s = STATE[status]
++/** Состояние конкретного аппарата без ложного «ожидания» при потере телеметрии. */
++export function StateCell({ post }: { post: Post }) {
++  const state = equipmentStateLabel({
++    status: post.status,
++    hasSession: post.session !== null,
++    hasArcHistory: (post.session?.arcsCount ?? 0) > 0 || (post.session?.arcSeconds ?? 0) > 0,
++    nodeAssigned: Boolean(post.equipment.nodeId),
++  })
++  const missingSession = post.status === 'arc' && post.session === null
++  const s = missingSession
++    ? { cls: 'bg-warn/10 text-warn ring-warn/40', icon: <CircleAlert /> }
++    : STATE[post.status]
+   return (
+-    <span className={cn('label inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 py-1 text-xs ring-1 [&_svg]:size-3.5', s.cls)}>
++    <span
++      title={state.hint}
++      className={cn('label inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] px-2 py-1 text-xs ring-1 [&_svg]:size-3.5', s.cls)}
++    >
+       {s.icon}
+-      {s.label}
++      {state.label}
+     </span>
+   )
+ }
+diff --git a/frontend/src/features/telemetry/stateDisplay.test.mjs b/frontend/src/features/telemetry/stateDisplay.test.mjs
+new file mode 100644
+index 0000000..d2ada15
+--- /dev/null
++++ b/frontend/src/features/telemetry/stateDisplay.test.mjs
+@@ -0,0 +1,29 @@
++import assert from 'node:assert/strict'
++import { describe, it } from 'node:test'
++import { equipmentStateLabel } from './stateDisplay.ts'
++
++const from = (status, overrides = {}) => equipmentStateLabel({
++  status, hasSession: false, hasArcHistory: false, nodeAssigned: true, ...overrides,
++})
++
++describe('Состояние оборудования — подписи и неоднозначные случаи', () => {
++  it('показывает «Варит» только при свежей дуге и сеансе', () => {
++    assert.equal(from('arc', { hasSession: true }).label, 'Варит')
++    assert.equal(from('arc').label, 'Дуга без сеанса')
++  })
++  it('отличает паузу после дуги от ожидания первой дуги', () => {
++    assert.equal(from('standby', { hasSession: true, hasArcHistory: false }).label, 'Ожидание дуги')
++    assert.equal(from('standby', { hasSession: true, hasArcHistory: true }).label, 'Пауза')
++  })
++  it('не называет пропажу телеметрии простоем или ожиданием', () => {
++    assert.equal(from('session', { hasSession: true }).label, 'Нет свежих данных')
++  })
++  it('различает отсутствие связи и открытый сеанс', () => {
++    assert.equal(from('offline').label, 'Нет связи')
++    assert.equal(from('free').label, 'На связи')
++  })
++  it('не путает неуказанный узел с отсутствием данных от него', () => {
++    assert.equal(from('no-node').label, 'Нет данных узла')
++    assert.equal(from('no-node', { nodeAssigned: false }).label, 'Узел не назначен')
++  })
++})
+diff --git a/frontend/src/features/telemetry/stateDisplay.ts b/frontend/src/features/telemetry/stateDisplay.ts
+new file mode 100644
+index 0000000..da35ccc
+--- /dev/null
++++ b/frontend/src/features/telemetry/stateDisplay.ts
+@@ -0,0 +1,42 @@
++import type { PostStatus } from './posts'
++
++/**
++ * Человекочитаемое состояние для таблицы постов. Не смешивать наличие
++ * открытого сеанса с реально горящей дугой; неизвестное состояние не считать паузой.
++ */
++export interface EquipmentStateContext {
++  status: PostStatus
++  hasSession: boolean
++  hasArcHistory: boolean
++  nodeAssigned: boolean
++}
++
++export interface EquipmentStateLabel {
++  label: string
++  hint: string
++}
++
++export function equipmentStateLabel({
++  status, hasSession, hasArcHistory, nodeAssigned,
++}: EquipmentStateContext): EquipmentStateLabel {
++  switch (status) {
++    case 'arc':
++      return hasSession
++        ? { label: 'Варит', hint: 'Узел передаёт свежий признак горения дуги' }
++        : { label: 'Дуга без сеанса', hint: 'Дуга обнаружена, но открытый сеанс ещё не получен из API' }
++    case 'standby':
++      return hasArcHistory
++        ? { label: 'Пауза', hint: 'Сеанс открыт, свежие показания есть, дуга не горит' }
++        : { label: 'Ожидание дуги', hint: 'Сеанс открыт, свежие показания есть, дуга ещё не зарегистрирована' }
++    case 'session':
++      return { label: 'Нет свежих данных', hint: 'Сеанс открыт, но состояние дуги сейчас неизвестно' }
++    case 'free':
++      return { label: 'На связи', hint: 'Узел доступен, открытого сеанса нет' }
++    case 'offline':
++      return { label: 'Нет связи', hint: 'Backend считает, что связь с узлом потеряна' }
++    case 'no-node':
++      return nodeAssigned
++        ? { label: 'Нет данных узла', hint: 'Номер узла указан, но сообщений от него ещё не было' }
++        : { label: 'Узел не назначен', hint: 'У оборудования не указан номер узла телеметрии' }
++  }
++}
+diff --git a/frontend/src/layouts/AppLayout.tsx b/frontend/src/layouts/AppLayout.tsx
+index 8578fa9..5ca7de0 100644
+--- a/frontend/src/layouts/AppLayout.tsx
++++ b/frontend/src/layouts/AppLayout.tsx
+@@ -13,8 +13,8 @@ export function AppLayout() {
+   const sidebarHidden = useSidebar((s) => s.hidden)
+   // телеметрия оформлена по референсу заказчика: тёмная, своя палитра и шрифты
+   const telemetry = location.pathname.startsWith(paths.telemetry)
+-  // Широкая таблица карт: не ограничиваем рабочую область общим max-w-content.
+-  const cardsList = location.pathname === paths.cards
++  // Мониторинговые таблицы используют всю ширину, обычные формы остаются ограниченными.
++  const widePage = location.pathname === paths.cards || location.pathname === `${paths.telemetry}/active`
+ 
+   if (!token) {
+     const next = encodeURIComponent(location.pathname + location.search)
+@@ -34,7 +34,7 @@ export function AppLayout() {
+         <div
+           className={cn(
+             'mx-auto w-full px-4 pb-10 pt-5 md:px-7 md:pb-12 md:pt-[26px]',
+-            !cardsList && 'max-w-content',
++            !widePage && 'max-w-content',
+           )}
+         >
+           <Outlet />
+diff --git a/frontend/src/pages/TelemetryPage.tsx b/frontend/src/pages/TelemetryPage.tsx
+index 54e9bf6..6faee2e 100644
+--- a/frontend/src/pages/TelemetryPage.tsx
++++ b/frontend/src/pages/TelemetryPage.tsx
+@@ -11,13 +11,14 @@ import { useTelemetrySocket } from '@/features/telemetry/useTelemetrySocket'
+ import { paths } from '@/layouts/navigation'
+ import { cn } from '@/shared/lib/cn'
+ import { EmptyState, ErrorState, SkeletonRows } from '@/shared/ui/States'
++import { Select } from '@/shared/ui/Select'
+ 
+ type View = 'all' | 'working' | 'out' | 'offline'
+ 
+ // полный список — по умолчанию: «в работе» лишь одно из состояний
+ const VIEWS: { id: View; label: string }[] = [
+   { id: 'all', label: 'Все' },
+-  { id: 'working', label: 'В работе' },
++  { id: 'working', label: 'Открытые сеансы' },
+   { id: 'out', label: 'Вне допуска сейчас' },
+   { id: 'offline', label: 'Нет связи' },
+ ]
+@@ -30,7 +31,7 @@ const MATCH: Record<View, (p: Post) => boolean> = {
+ }
+ 
+ const EMPTY: Partial<Record<View, string>> = {
+-  working: 'Сейчас никто не варит: открытых сеансов нет.',
++  working: 'Нет открытых сварочных сеансов.',
+   out: 'Сейчас всё в допуске.',
+ }
+ 
+@@ -100,7 +101,10 @@ export function TelemetryPage() {
+   )
+   const count = (v: View) => posts.filter(MATCH[v]).length
+   const working = count('working')
++  const welding = posts.filter((post) => post.status === 'arc').length
+   const offline = count('offline')
++  const free = posts.filter((post) => post.status === 'free').length
++  const noData = posts.filter((post) => post.status === 'no-node').length
+   const anyFilter = FILTERS.some((f) => filter(f))
+ 
+   let body
+@@ -120,8 +124,10 @@ export function TelemetryPage() {
+       <ActiveTable
+         posts={visible}
+         inWork={working}
++        welding={welding}
+         total={posts.length}
+-        idle={Math.max(0, posts.length - working - offline)}
++        idle={free}
++        noData={noData}
+         offline={offline}
+         emptyText={EMPTY[view] ?? 'По выбранному фильтру аппаратов нет.'}
+         now={now}
+@@ -129,12 +135,8 @@ export function TelemetryPage() {
+       />
+     )
+ 
+-  // фильтр подсвечен рамкой, когда выбран — как в референсе
+-  const select = (on: boolean) =>
+-    cn(
+-      'h-9 w-full min-w-0 rounded-[6px] bg-panel2 px-2 text-[14px] text-fg ring-1 hover:ring-fg2/50 focus-visible:ring-arc sm:w-auto lg:max-w-[14rem] lg:flex-1',
+-      on ? 'ring-fg/70' : 'ring-line',
+-    )
++  // Общий Select портала использует переменные светлой и тёмной тем.
++  const select = (on: boolean) => cn('w-full min-w-0', on && 'ring-1 ring-primary/60')
+   const tab = (on: boolean) =>
+     cn(
+       'whitespace-nowrap rounded-[6px] px-3 py-1.5 text-[14px]',
+@@ -156,47 +158,45 @@ export function TelemetryPage() {
+ 
+       <section
+         aria-label="Фильтры"
+-        className="flex flex-wrap items-center gap-2 rounded-[8px] bg-panel px-3 py-2 ring-1 ring-line lg:flex-nowrap"
++        className="relative rounded-[8px] bg-panel px-3 py-2 ring-1 ring-line"
+       >
+-        <select aria-label="Цех" className={select(!!filter('workshop'))} value={filter('workshop')} onChange={(e) => setFilter('workshop', e.target.value)}>
+-          <option value="">Все цеха</option>
+-          {unique(all.map((p) => p.equipment.workshopName)).map((w) => (
+-            <option key={w} value={w}>
+-              {w}
+-            </option>
+-          ))}
+-        </select>
+-        <select aria-label="Тип оборудования" className={select(!!filter('method'))} value={filter('method')} onChange={(e) => setFilter('method', e.target.value)}>
+-          <option value="">Все типы</option>
+-          {unique(all.map(methodOf)).map((m) => (
+-            <option key={m} value={m}>
+-              {m}
+-            </option>
+-          ))}
+-        </select>
+-        <select aria-label="Оборудование" className={select(!!filter('equipment'))} value={filter('equipment')} onChange={(e) => setFilter('equipment', e.target.value)}>
+-          <option value="">Всё оборудование</option>
+-          {all.map((p) => (
+-            <option key={p.equipment.id} value={p.equipment.id}>
+-              {p.equipment.name}
+-            </option>
+-          ))}
+-        </select>
+-        <select aria-label="Сварщик" className={select(!!filter('welder'))} value={filter('welder')} onChange={(e) => setFilter('welder', e.target.value)}>
+-          <option value="">Все сварщики</option>
+-          {(welders.data ?? []).map((w) => (
+-            <option key={w.id} value={w.id}>
+-              {w.fio}
+-            </option>
+-          ))}
+-        </select>
++        <div className={cn('grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4', anyFilter && 'pr-11')}>
++          <Select aria-label="Цех" className={select(!!filter('workshop'))} value={filter('workshop')} onChange={(e) => setFilter('workshop', e.target.value)}>
++            <option value="">Все цеха</option>
++            {unique(all.map((p) => p.equipment.workshopName)).map((w) => (
++              <option key={w} value={w}>{w}</option>
++            ))}
++          </Select>
++          <Select aria-label="Тип оборудования" className={select(!!filter('method'))} value={filter('method')} onChange={(e) => setFilter('method', e.target.value)}>
++            <option value="">Все типы</option>
++            {unique(all.map(methodOf)).map((m) => (
++              <option key={m} value={m}>{m}</option>
++            ))}
++          </Select>
++          <Select aria-label="Оборудование" className={select(!!filter('equipment'))} value={filter('equipment')} onChange={(e) => setFilter('equipment', e.target.value)}>
++            <option value="">Всё оборудование</option>
++            {all.map((p) => (
++              <option key={p.equipment.id} value={p.equipment.id}>{p.equipment.name}</option>
++            ))}
++          </Select>
++          <Select aria-label="Сварщик" className={select(!!filter('welder'))} value={filter('welder')} onChange={(e) => setFilter('welder', e.target.value)}>
++            <option value="">Все сварщики</option>
++            {(welders.data ?? []).map((w) => (
++              <option key={w.id} value={w.id}>{w.fio}</option>
++            ))}
++          </Select>
++        </div>
+         {anyFilter && (
+           <button
+             type="button"
+-            onClick={() => FILTERS.forEach((f) => setFilter(f, ''))}
++            onClick={() => setParams((prev) => {
++              const next = new URLSearchParams(prev)
++              FILTERS.forEach((f) => next.delete(f))
++              return next
++            }, { replace: true })}
+             aria-label="Сбросить фильтры"
+             title="Сбросить цех, тип, оборудование и сварщика"
+-            className="ml-auto inline-flex size-9 shrink-0 items-center justify-center rounded-[6px] text-fg2 ring-1 ring-line hover:bg-panel2 hover:text-fg"
++            className="absolute right-3 top-1/2 inline-flex size-9 -translate-y-1/2 items-center justify-center rounded-[6px] text-fg2 ring-1 ring-line hover:bg-panel2 hover:text-fg"
+           >
+             <X className="size-4" aria-hidden />
+           </button>

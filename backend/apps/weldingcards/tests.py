@@ -339,6 +339,25 @@ class ModePreviewTests(APITestCase):
             card=cls.mixed_card, no=1, current_min=Decimal("170"),
         )
 
+        # Реальный пример из seed.json: сокращение ВНС-16 содержится
+        # внутри полной марки, а фронт передаёт только ВНС-16.
+        cls.vns16 = Material.objects.create(marka="06Х15Н6МВФБ (ВНС-16)")
+        alias_part = Part.objects.create(number="MODE-ВНС16", name="Пример для поиска")
+        alias_seam = SeamSpec.objects.create(
+            part=alias_part, number="1", material_1=cls.vns16,
+            thickness_1=Decimal("12"),
+        )
+        alias_operation = Operation.objects.create(
+            part=alias_part, seam=alias_seam, number="010"
+        )
+        cls.vns_card = WeldingCard.objects.create(
+            operation=alias_operation, method=method,
+            card_no="MODE-VNS-16", is_released=True,
+        )
+        WeldPass.objects.create(
+            card=cls.vns_card, no=1, current_min=Decimal("120"),
+        )
+
     def setUp(self):
         self.client.force_authenticate(user=self.user)
 
@@ -376,6 +395,50 @@ class ModePreviewTests(APITestCase):
         response = self.search()
         self.assertEqual(response.data["count"], 1)
         self.assertNotEqual(response.data["source"]["id"], self.mixed_card.pk)
+
+    def test_mode_preview_accepts_material_alias_from_catalog(self):
+        for name in ("ВНС-16", "06Х15Н6МВФБ", "06Х15Н6МВФБ (ВНС-16)"):
+            with self.subTest(name=name):
+                response = self.search(material=name, thickness="12")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data["count"], 1)
+                self.assertTrue(response.data["material_recognized"])
+                self.assertEqual(response.data["source"]["id"], self.vns_card.pk)
+                self.assertEqual(response.data["source"]["material"], self.vns16.marka)
+
+    def test_mode_preview_ignores_latin_cyrillic_keyboard_lookalikes(self):
+        # ВНС набрано с латинскими B/H/C, соответствие однозначно.
+        response = self.search(material="BHC-16", thickness="12")
+        self.assertEqual(response.data["source"]["id"], self.vns_card.pk)
+
+    def test_unknown_mark_not_replaced_automatically(self):
+        response = self.search(material="ВНС-61", thickness="12")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["material_recognized"])
+        self.assertIsNone(response.data["source"])
+        self.assertIn("ВНС-16", response.data["suggested_materials"])
+
+    def test_suggests_hyphen_only_as_explicit_user_choice(self):
+        response = self.search(material="ВНС16", thickness="12")
+        self.assertIsNone(response.data["source"])
+        self.assertIn("ВНС-16", response.data["suggested_materials"])
+
+    def test_known_mark_without_matching_thickness_is_distinguished(self):
+        response = self.search(material="ВНС-16", thickness="9")
+        self.assertTrue(response.data["material_recognized"])
+        self.assertIsNone(response.data["source"])
+        self.assertEqual(response.data["suggested_materials"], [])
+
+    def test_material_suggestions_api_requires_existing_catalog_matches(self):
+        response = self.client.get(
+            reverse("welding-card-material-suggestions"), {"fragment": "ВНС16"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("ВНС-16", response.data["suggestions"])
+        response = self.client.get(
+            reverse("welding-card-material-suggestions"), {"fragment": "ВНС-16"}
+        )
+        self.assertEqual(response.data["suggestions"], [])
 
     def test_invalid_input_rejected(self):
         for thickness in ("нет", "NaN", "Infinity", "-1"):

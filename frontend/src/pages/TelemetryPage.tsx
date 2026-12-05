@@ -93,7 +93,11 @@ export function TelemetryPage() {
       // отбор по сварщику — только среди тех, кто сейчас в сеансе
       (!filter('welder') || String(p.session?.welderId ?? '') === filter('welder')),
   )
-  const visible = posts.filter(MATCH[view])
+  // В отличие от оперативного рейтинга buildPosts, в табличном списке
+  // оборудование не должно менять место при зажигании дуги/изменении допуска.
+  const visible = posts.filter(MATCH[view]).sort((a, b) =>
+    a.equipment.name.localeCompare(b.equipment.name, 'ru') || a.equipment.id - b.equipment.id,
+  )
   const count = (v: View) => posts.filter(MATCH[v]).length
   const working = count('working')
   const offline = count('offline')
@@ -121,10 +125,11 @@ export function TelemetryPage() {
         offline={offline}
         emptyText={EMPTY[view] ?? 'По выбранному фильтру аппаратов нет.'}
         now={now}
+        sessionsUpdatedAt={sessions.dataUpdatedAt}
       />
     )
 
-  // фильтр подсвечен рамкой, когда выбран — как в референсе
+  // фильтр подсвечен рамкой, когда выбран 
   const select = (on: boolean) =>
     cn(
       'h-9 w-full min-w-0 rounded-[6px] bg-panel2 px-2 text-[14px] text-fg ring-1 hover:ring-fg2/50 focus-visible:ring-arc sm:w-auto lg:max-w-[14rem] lg:flex-1',

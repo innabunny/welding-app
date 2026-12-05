@@ -2,14 +2,16 @@ import { useNavigate } from 'react-router'
 import { formatDate } from '@/shared/lib/format'
 import type { WeldingCardListItem } from '@/shared/types/weldingCards'
 import { Badge } from '@/shared/ui/Badge'
-import { Table, Td, Th, Tr } from '@/shared/ui/Table'
+import { Td, Th, Tr } from '@/shared/ui/Table'
 import { materialsText, thicknessText } from './format'
 
 export function CardTable({ items }: { items: WeldingCardListItem[] }) {
   const navigate = useNavigate()
+  // Таблица использует область прокрутки CardResultsPanel, а не общий Table.
+  // Иначе вложенный overflow-x-auto перехватывает sticky-заголовок.
   return (
-    <Table>
-      <thead>
+    <table className="w-full min-w-[1100px] border-separate border-spacing-0 text-sm">
+      <thead className="[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-surface">
         <tr>
           <Th>№ карты</Th>
           <Th>Деталь</Th>
@@ -68,6 +70,6 @@ export function CardTable({ items }: { items: WeldingCardListItem[] }) {
           </Tr>
         ))}
       </tbody>
-    </Table>
+    </table>
   )
 }

@@ -70,6 +70,8 @@ export interface ModePreviewPass {
 
 export interface ModePreviewResponse {
   count: number
+  materialRecognized?: boolean
+  suggestedMaterials?: string[]
   source: {
     id: number
     cardNo: string
@@ -90,4 +92,12 @@ export async function fetchModePreview(params: {
 }): Promise<ModePreviewResponse> {
   const { data } = await api.get<ModePreviewResponse>('/welding-cards/mode-preview/', { params })
   return data
+}
+
+/** Только подсказки для исправления опечатки; не меняет материал автоматически. */
+export async function fetchMaterialSuggestions(fragment: string): Promise<string[]> {
+  const { data } = await api.get<{ suggestions: string[] }>(
+    '/welding-cards/material-suggestions/', { params: { fragment } },
+  )
+  return data.suggestions
 }
