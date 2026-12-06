@@ -169,3 +169,54 @@ export async function fetchEngineeringAnalysis(params: {
   })
   return data
 }
+
+/** Ответ на конкретный инженерный вопрос, даже без способа или толщины. */
+export interface EngineeringExploreAnswer {
+  found: boolean
+  materialRecognized: boolean
+  suggestedMaterials: string[]
+  lead: string
+  findings: string[]
+  limitations: string[]
+  sourcesCount: number
+  sampleLimited?: boolean
+  examples: Array<{
+    source: EngineeringSource
+    description: string
+    details: string[]
+    comparableCount: number
+    passCount: number
+    context?: string[]
+    orientations?: Array<{ no: number; parameters: Array<{ label: string; value: string; range: string; samples: number; kind: 'bounds' | 'observed' }>; fillers: string[] }>
+    sources?: EngineeringSource[]
+  }>
+}
+
+export async function fetchEngineeringExploration(params: {
+  goal: 'mode' | 'process' | 'root' | 'passes' | 'wire_diameter' | 'groove' | 'speed'
+  material: string
+  process?: string
+  thickness?: string
+  methodHint?: 'manual' | 'mechanized'
+  weldingMode?: 'импульсный' | 'непрерывный'
+  grooveType?: string
+  jointType?: string
+  standard?: string
+  legSize?: string
+}): Promise<EngineeringExploreAnswer> {
+  const { data } = await api.get<EngineeringExploreAnswer>('/welding-cards/engineering-explore/', {
+    params: {
+      goal: params.goal,
+      material: params.material,
+      ...(params.process ? { process: params.process } : {}),
+      ...(params.thickness ? { thickness: params.thickness } : {}),
+      ...(params.methodHint ? { method_hint: params.methodHint } : {}),
+      ...(params.weldingMode ? { welding_mode: params.weldingMode } : {}),
+      ...(params.grooveType ? { groove_type: params.grooveType } : {}),
+      ...(params.jointType ? { joint_type: params.jointType } : {}),
+      ...(params.standard ? { standard: params.standard } : {}),
+      ...(params.legSize ? { leg_size: params.legSize } : {}),
+    },
+  })
+  return data
+}

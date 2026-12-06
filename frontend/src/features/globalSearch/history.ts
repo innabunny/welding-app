@@ -80,3 +80,29 @@ export function writeSearchHistory(
     // Отказ в доступе или исчерпана квота: поиск остаётся работоспособным.
   }
 }
+
+/** Черновик поля независим от истории: пустая строка — сохранённое состояние. */
+export function readSearchDraft(
+  userId: number | null | undefined,
+  storage: HistoryStorage | null = browserStorage(),
+): string {
+  if (!Number.isSafeInteger(userId) || !userId || userId < 1 || !storage) return ''
+  try {
+    return storage.getItem(`welding-global-search-draft:v1:user:${userId}`) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function writeSearchDraft(
+  userId: number | null | undefined,
+  value: string,
+  storage: HistoryStorage | null = browserStorage(),
+): void {
+  if (!Number.isSafeInteger(userId) || !userId || userId < 1 || !storage) return
+  try {
+    storage.setItem(`welding-global-search-draft:v1:user:${userId}`, value)
+  } catch {
+    // При недоступном хранилище поиск работает без восстановления черновика.
+  }
+}

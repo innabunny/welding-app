@@ -375,7 +375,7 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
             "operation__seam__material_1", "operation__seam__material_2",
             "filler", "tungsten", "shield_gas", "backing_gas",
             "plasma_gas", "flux",
-        ).prefetch_related("passes")
+        ).prefetch_related("passes", "passes__filler")
               .filter(method__process=process)
               .filter(
                   Q(passes__current_min__isnull=False)
@@ -398,6 +398,70 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
         result = get_engineering_answer(qs, material_id=material_id,
                                         material=canonical, thickness=thickness,
                                         process=process)
+        result["material_recognized"] = True
+        result["suggested_materials"] = []
+        return Response(result)
+
+    @action(detail=False, methods=["get"], url_path="engineering-explore")
+    def engineering_explore(self, request):
+        """Вопросы о конкретных свойствах технологии, даже без способа/толщины.
+
+        Обязательна только точная марка материала: слово «нержавейка» —
+        не марка, а отсутствие толщины не повод подбирать её молча.
+        """
+        from .exploratory import GOALS, explore_cards
+
+        params = request.query_params
+        goal = params.get("goal", "").strip()
+        process = params.get("process", "").strip().lower()
+        material = params.get("material", "").strip()
+        raw_thickness = params.get("thickness", "").strip()
+        thickness = _thickness(raw_thickness, "thickness")
+        method_hint = params.get("method_hint", "").strip()
+        welding_mode = params.get("welding_mode", "").strip()
+        groove_type = params.get("groove_type", "").strip()
+        joint_type = params.get("joint_type", "").strip()
+        standard = params.get("standard", "").strip()
+        leg_size = params.get("leg_size", "").strip()
+        if (goal not in GOALS or not material or len(material) > 100
+            or (process and process not in WeldingMethod.Process.values)
+            or (thickness is not None and not Decimal("0") < thickness <= Decimal("1000"))
+            or method_hint not in ("", "manual", "mechanized")
+            or welding_mode not in ("", "непрерывный", "импульсный")
+            or len(groove_type) > 50 or len(joint_type) > 50
+            or len(standard) > 80 or len(leg_size) > 30):
+            return Response({"detail": "Недопустимые условия инженерного запроса."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        resolved = resolve_material_mark(material)
+        if resolved is None:
+            return Response({
+                "found": False, "material_recognized": False,
+                "suggested_materials": suggest_material_marks(material),
+                "lead": "Марка материала не найдена в справочнике. Подтвердите обозначение.",
+                "findings": [], "examples": [], "limitations": [], "sources_count": 0,
+            })
+        material_id, canonical = resolved
+        qs = (WeldingCard.objects.select_related(
+            "method", "equipment", "operation__part", "operation__seam",
+            "operation__seam__material_1", "operation__seam__material_2",
+            "filler", "tungsten", "shield_gas", "backing_gas", "plasma_gas", "flux",
+        ).prefetch_related("passes", "passes__filler")
+              .filter(passes__isnull=False).distinct())
+        if process:
+            qs = qs.filter(method__process=process)
+        if method_hint == "manual":
+            qs = qs.filter(method__name__icontains="ручн")
+        elif method_hint == "mechanized":
+            qs = qs.filter(method__name__icontains="механиз")
+        if welding_mode:
+            qs = qs.filter(welding_mode=welding_mode)
+        result = explore_cards(
+            qs, material_id=material_id, material=canonical, goal=goal,
+            thickness=thickness, process=process or None,
+            groove_type=groove_type or None, joint_type=joint_type or None,
+            standard=standard or None, leg_size=leg_size or None,
+        )
         result["material_recognized"] = True
         result["suggested_materials"] = []
         return Response(result)

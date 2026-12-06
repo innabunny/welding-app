@@ -600,3 +600,76 @@ class EngineeringAnalysisApiTests(APITestCase):
             "method_hint": "invented",
         })
         self.assertEqual(response.status_code, 400)
+
+
+class EngineeringExplorationApiTests(EngineeringAnalysisApiTests):
+    """Проверки нового сценария с неполным запросом.
+
+    Наследуем фикстуры и сценарии исходного анализа: все прежние
+    регрессии продолжают запускаться и в этом классе.
+    """
+
+    def explore(self, **params):
+        query = {"goal": "process", "material": "АН-СТАЛЬ", "thickness": "8"}
+        query.update(params)
+        return self.client.get(reverse("welding-card-engineering-explore"), query)
+
+    def test_process_without_explicit_method_shows_distinct_methods(self):
+        data = self.explore().data
+        self.assertTrue(data["found"])
+        methods = {entry["source"]["method"] for entry in data["examples"]}
+        self.assertIn(self.manual.name, methods)
+        self.assertIn(self.mechanized.name, methods)
+        self.assertNotIn(self.mixed.pk, [entry["source"]["id"] for entry in data["examples"]])
+
+    def test_root_requires_matching_groove_and_does_not_invent_standard(self):
+        self.first.groove_type = "С21"
+        self.first.save(update_fields=["groove_type"])
+        response = self.explore(goal="root", thickness="", groove_type="C21", standard="ОСТ 92-1021")
+        self.assertEqual(response.status_code, 200, response.data)
+        data = response.data
+        self.assertTrue(data["found"])
+        self.assertEqual(data["examples"][0]["source"]["id"], self.first.pk)
+        self.assertIn("корневым", " ".join(data["limitations"]))
+        self.assertIn("проверить нельзя", " ".join(data["limitations"]))
+        unmatched = self.explore(goal="root", groove_type="С22")
+        self.assertFalse(unmatched.data["found"])
+
+    def test_speed_without_thickness_keeps_actual_thickness(self):
+        self.first.passes.filter(no=1).update(speed_min=Decimal("10"), speed_max=Decimal("12"))
+        response = self.explore(goal="speed", thickness="")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["found"])
+        self.assertIn("10–12 м/ч", str(response.data["examples"]))
+        self.assertIn("Толщина не указана", " ".join(response.data["limitations"]))
+
+    def test_filler_diameter_does_not_verify_leg_size(self):
+        seam = self.first.operation.seam
+        seam.joint_type = "Т1"
+        seam.save(update_fields=["joint_type"])
+        self.first.passes.filter(no=1).update(filler_diameter=Decimal("1.6"))
+        response = self.explore(goal="wire_diameter", thickness="", joint_type="Т1", leg_size="3+2")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["found"])
+        self.assertIn("1,6 мм", str(response.data["examples"]))
+        self.assertIn("Катет 3+2", " ".join(response.data["limitations"]))
+
+    def test_no_filled_speed_does_not_forge_speed(self):
+        response = self.explore(goal="speed", thickness="")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data["found"])
+
+    def test_invalid_goal_fails_validation(self):
+        response = self.explore(goal="arbitrary")
+        self.assertEqual(response.status_code, 400)
+
+    def test_general_mode_filters_manual_and_returns_group_medians(self):
+        response = self.explore(goal="mode", process="tig", method_hint="manual", welding_mode="непрерывный")
+        self.assertEqual(response.status_code, 200, response.data)
+        data = response.data
+        self.assertTrue(data["found"])
+        self.assertEqual(len(data["examples"]), 1)
+        group = data["examples"][0]
+        self.assertEqual(group["comparable_count"], 2)
+        self.assertEqual(group["orientations"][0]["parameters"][0]["range"], "100–110 А")
+        self.assertEqual({source["id"] for source in group["sources"]}, {self.first.pk, self.second.pk})

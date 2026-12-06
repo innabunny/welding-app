@@ -13,7 +13,7 @@ def _text(obj, field, fallback):
     return value or fallback or ""
 
 
-def card_record(card, *, material_id, target_thickness):
+def card_record(card, *, material_id, target_thickness=None):
     seam = card.operation.seam
     sides = [
         (index, getattr(seam, f"material_{index}_id"),
@@ -26,7 +26,10 @@ def card_record(card, *, material_id, target_thickness):
     ]
     if not matched:
         return None
-    matched.sort(key=lambda item: (abs(item[1] - target_thickness), item[0]))
+    if target_thickness is None:
+        matched.sort(key=lambda item: item[0])
+    else:
+        matched.sort(key=lambda item: (abs(item[1] - target_thickness), item[0]))
     selected_thickness = matched[0][1]
     data = {
         "id": card.pk,
@@ -55,6 +58,12 @@ def card_record(card, *, material_id, target_thickness):
         "groove_gap": card.groove_gap,
         "groove_root": card.groove_root,
         "groove_width": card.groove_width,
+        "groove_cap": getattr(card, "groove_cap", None),
+        "groove_root_cap": getattr(card, "groove_root_cap", None),
+        "plasma_nozzle_d": getattr(card, "plasma_nozzle_d", None),
+        "seam_diameter": getattr(seam, "seam_diameter", None),
+        "technical_extra": {k: v for k, v in (card.extra or {}).items()
+                            if k not in {"demo", "not_for_production"}} if isinstance(card.extra, dict) else {},
         "filler": _text(card, "filler_text", str(card.filler) if card.filler_id else ""),
         "tungsten": _text(card, "tungsten_text", str(card.tungsten) if card.tungsten_id else ""),
         "shield_gas": _text(card, "shield_gas_text", str(card.shield_gas) if card.shield_gas_id else ""),
@@ -74,8 +83,12 @@ def card_record(card, *, material_id, target_thickness):
     )
     for item in sorted(card.passes.all(), key=lambda row: row.no):
         row = {field: getattr(item, field) for field in fields}
+        linked_filler = item.filler if getattr(item, "filler_id", None) else (card.filler if card.filler_id else None)
         row.update({"no": item.no,
-                    "filler": item.filler_text or data["filler"]})
+                    "filler": item.filler_text or (str(item.filler) if getattr(item, "filler_id", None) else data["filler"]),
+                    "speed_required": getattr(item, "speed_required", None),
+                    "technical_extra": getattr(item, "extra", None) or {},
+                    "filler_catalog_diameter": getattr(linked_filler, "diameter", None)})
         data["passes"].append(row)
     return data
 

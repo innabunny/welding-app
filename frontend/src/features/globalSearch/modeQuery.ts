@@ -12,7 +12,16 @@ export interface ModeQuery {
   /** Уточнение конкретного способа внутри группы, только если названо явно. */
   methodHint?: 'manual' | 'mechanized'
   weldingMode?: 'импульсный' | 'непрерывный'
+  /** Тип ответа: вместо общего режима — конкретный вопрос технолога. */
+  goal?: 'process' | 'root' | 'passes' | 'wire_diameter' | 'groove' | 'speed'
+  grooveType?: string
+  jointType?: string
+  standard?: string
+  legSize?: string
+  /** Общее название группы — не точная марка стали. */
+  materialFamily?: 'stainless'
 }
+
 
 type Process = 'tig' | 'mig' | 'plasma' | 'ebw' | 'diff' | 'contact' | 'laser'
 
@@ -54,11 +63,25 @@ function parseProcess(text: string): { process: Process | null; assumed: boolean
 }
 
 function parseMaterial(text: string): string | null {
+  // С21 и Т1 — обозначения геометрии, а не марки. Если их не исключить,
+  // прежний разбор видит в запросе два материала и отбрасывает оба.
+  const geometry = [...text.matchAll(/(?:разделк[\p{L}]*|соединени[\p{L}]*)\s+([СCТT]\d{1,3})(?![\p{L}\d])/giu)]
+    .map((match) => match[1]?.toLocaleUpperCase('ru-RU'))
   const materials = [...text.matchAll(MATERIAL_TOKEN)]
     .map(([value]) => value.toLocaleUpperCase('ru-RU'))
-    .filter((value) => !MEASUREMENT_TOKEN.test(value))
+    .filter((value) => !MEASUREMENT_TOKEN.test(value) && !geometry.includes(value))
   const unique = [...new Set(materials)]
   return unique.length === 1 ? unique[0] ?? null : null
+}
+
+function questionGoal(text: string): ModeQuery['goal'] | null {
+  if (/диаметр[\p{L}]*\s+проволок|проволок[\p{L}]*\s+диаметр/iu.test(text)) return 'wire_diameter'
+  if (/корн[яе]\s+шва|корнев[\p{L}]*\s+проход/iu.test(text)) return 'root'
+  if (/сколько\s+проход|количеств[\p{L}]*\s+проход/iu.test(text)) return 'passes'
+  if (/какую\s+разделку|разделк[\p{L}]*.*(?:применить|выбрать|подобрать)/iu.test(text)) return 'groove'
+  if (/скорост[ьюи]|скорость/iu.test(text)) return 'speed'
+  if (/каким\s+способом|какой\s+проволок/iu.test(text)) return 'process'
+  return null
 }
 
 function parseThickness(text: string): string | null {
@@ -83,7 +106,8 @@ export function parseModeQuery(query: string): ModeQuery | null {
 
   const { process, assumed } = parseProcess(text)
   const thickness = parseThickness(text)
-  const hasIntent = /режим|параметр|подбер|подбор|подобрать|рекоменд|как\s+свар|сколько\s+проход|технологи[юя]/iu.test(text)
+  const goal = questionGoal(text)
+  const hasIntent = Boolean(goal) || /режим|параметр|подбер|подбор|подобрать|рекоменд|как\s+свар|сколько\s+проход|технологи[юя]/iu.test(text)
     || Boolean(process && (thickness || /\d+(?:[.,]\d+)?\s*(?:мм|mm)(?![\p{L}])/iu.test(text)))
   if (!hasIntent) return null
 
@@ -93,14 +117,42 @@ export function parseModeQuery(query: string): ModeQuery | null {
   const hasPulse = /импульсн/iu.test(text)
   const hasContinuous = /непрерывн/iu.test(text)
   const weldingMode = hasPulse === hasContinuous ? null : hasPulse ? 'импульсный' : 'непрерывный'
+  const grooveType = text.match(/разделк[\p{L}]*\s+([СC]\d{1,3})(?![\p{L}\d])/iu)?.[1]?.toLocaleUpperCase('ru-RU')
+  const jointType = text.match(/соединени[\p{L}]*\s+([ТT]\d{1,3})(?![\p{L}\d])/iu)?.[1]?.toLocaleUpperCase('ru-RU')
+  const standard = text.match(/(?<![\p{L}\d])ост\s*([0-9]{1,3}\s*[-–]\s*[0-9]{2,6})/iu)?.[1]?.replace(/\s+/gu, '')
+  const legSize = text.match(/катет[\p{L}]*\s+(\d+(?:[.,]\d+)?\s*\+\s*\d+(?:[.,]\d+)?)/iu)?.[1]?.replace(/\s+/gu, '')
+  const material = parseMaterial(text)
   return {
     process,
-    material: parseMaterial(text),
+    material,
     thickness,
     processAssumed: assumed,
     ...(methodHint ? { methodHint } : {}),
     ...(weldingMode ? { weldingMode } : {}),
+    ...(goal ? { goal } : {}),
+    ...(grooveType ? { grooveType } : {}),
+    ...(jointType ? { jointType } : {}),
+    ...(standard ? { standard: `ОСТ ${standard}` } : {}),
+    ...(legSize ? { legSize } : {}),
+    ...(!material && /нержавейк|нержавеющ/iu.test(text) ? { materialFamily: 'stainless' as const } : {}),
   }
+}
+
+/** Отсутствие условия и неоднозначное условие — разные ситуации. */
+export function getEngineeringQueryIssue(query: string): string | null {
+  const text = query.trim().replace(/[‐‑‒–—−]/gu, '-')
+  const explicit = PROCESS_ALIASES.filter(({ pattern }) => pattern.test(text))
+  if (explicit.length > 1 || (explicit.length === 1 && /неплавящ/iu.test(text)
+      && explicit[0]?.process !== 'tig' && explicit[0]?.process !== 'plasma')) {
+    return 'Указаны разные или противоречивые способы сварки. Уточните один способ или уберите его из запроса для сравнения всех вариантов.'
+  }
+  if (THICKNESS_RANGE.test(text)) {
+    return 'Указан диапазон толщин. Для расчёта задайте одну толщину или уберите её из запроса для сравнения толщин по картам.'
+  }
+  if ((THICKNESS_WITHOUT_UNIT.test(text) || [...text.matchAll(MILLIMETERS)].length > 0) && !parseThickness(text)) {
+    return 'Не удалось однозначно определить допустимую толщину. Уточните толщину в миллиметрах.'
+  }
+  return null
 }
 
 /**

@@ -15,16 +15,17 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate } from 'react-router'
-import { fetchEngineeringAnalysis, fetchMaterialSuggestions, fetchWeldingCards } from '@/shared/api/weldingCards'
+import { fetchEngineeringAnalysis, fetchEngineeringExploration, fetchMaterialSuggestions, fetchWeldingCards } from '@/shared/api/weldingCards'
 import { fetchParts } from '@/shared/api/technology'
 import { fetchWeldList } from '@/shared/api/welding'
 import { paths } from '@/layouts/navigation'
 import { useSession } from '@/shared/api/session'
 import { GlobalSearchResults, type GlobalSearchGroup } from './GlobalSearchResults'
 import { prepareGlobalSearchQuery } from './query'
-import { parseModeQuery, suggestProcessTerm } from './modeQuery'
+import { getEngineeringQueryIssue, parseModeQuery, suggestProcessTerm } from './modeQuery'
 import { GlobalSearchModePreview } from './GlobalSearchModePreview'
-import { addSearchQuery, deleteSearchQuery, readSearchHistory, writeSearchHistory } from './history'
+import { GlobalSearchExploration } from './GlobalSearchExploration'
+import { addSearchQuery, deleteSearchQuery, readSearchHistory, writeSearchHistory, readSearchDraft, writeSearchDraft } from './history'
 
 
 const EXAMPLES = ['Подбери режим TIG для 12Х18Н10Т толщиной 8 мм', 'РИН', '12Х18Н10Т']
@@ -41,7 +42,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
   const userId = useSession((state) => state.user?.id ?? null)
   const inputRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
-  const [query, setQuery] = useState(() => readSearchHistory(userId)[0] ?? '')
+  const [query, setQuery] = useState(() => readSearchDraft(userId))
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const [history, setHistory] = useState<string[]>(() => readSearchHistory(userId))
@@ -60,6 +61,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
 
   function updateQuery(value: string) {
     suppressHistorySave.current = false
+    writeSearchDraft(userId, value)
     setQuery(value)
     setActiveIndex(0)
     setHistoryOpen(false)
@@ -68,6 +70,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
   function reuseHistoryQuery(value: string) {
     updateHistory(addSearchQuery(historyRef.current, value))
     suppressHistorySave.current = true
+    writeSearchDraft(userId, value)
     setQuery(value)
     setActiveIndex(0)
     setHistoryOpen(false)
@@ -91,7 +94,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
     const saved = readSearchHistory(userId)
     historyRef.current = saved
     setHistory(saved)
-    setQuery(saved[0] ?? '')
+    setQuery(readSearchDraft(userId))
     setHistoryOpen(false)
     suppressHistorySave.current = true
   }, [userId])
@@ -121,8 +124,34 @@ export function GlobalSearchDialog({ onClose }: Props) {
   const modeQuery = parseModeQuery(trimmedQuery)
   const processCorrection = suggestProcessTerm(trimmedQuery)
   const stableModeQuery = parseModeQuery(debouncedQuery)
-  const modeReady = Boolean(stableModeQuery?.process && stableModeQuery.material && stableModeQuery.thickness)
+  const queryIssue = stableModeQuery ? getEngineeringQueryIssue(debouncedQuery) : null
+  const modeReady = Boolean(stableModeQuery?.material) && !queryIssue
   const enabled = !modeQuery && searchText.length >= 2 && canSearch
+  const exploration = useQuery({
+    queryKey: ['global-search', 'engineering-explore', stableModeQuery],
+    queryFn: () => fetchEngineeringExploration({
+      goal: stableModeQuery?.goal ?? 'mode',
+      material: stableModeQuery?.material ?? '',
+      ...(stableModeQuery?.process ? { process: stableModeQuery.process } : {}),
+      ...(stableModeQuery?.thickness ? { thickness: stableModeQuery.thickness } : {}),
+      ...(stableModeQuery?.methodHint ? { methodHint: stableModeQuery.methodHint } : {}),
+      ...(stableModeQuery?.weldingMode ? { weldingMode: stableModeQuery.weldingMode } : {}),
+      ...(stableModeQuery?.grooveType ? { grooveType: stableModeQuery.grooveType } : {}),
+      ...(stableModeQuery?.jointType ? { jointType: stableModeQuery.jointType } : {}),
+      ...(stableModeQuery?.standard ? { standard: stableModeQuery.standard } : {}),
+      ...(stableModeQuery?.legSize ? { legSize: stableModeQuery.legSize } : {}),
+    }),
+    enabled: modeReady
+      && trimmedQuery === debouncedQuery && canSearch,
+    staleTime: 15_000,
+    retry: 1,
+  })
+
+  // Сохраняем прежний поиск аналогов, только если точный общий запрос
+  // не нашёл данных и при переходе к старому API не потеряются фильтры.
+  const useNearbyFallback = Boolean(!queryIssue && exploration.data?.found === false && exploration.data.materialRecognized
+    && stableModeQuery?.process && stableModeQuery.thickness && !stableModeQuery.goal
+    && !stableModeQuery.grooveType && !stableModeQuery.jointType && !stableModeQuery.standard && !stableModeQuery.legSize)
   const mode = useQuery({
     queryKey: ['global-search', 'mode-preview', stableModeQuery],
     queryFn: () => fetchEngineeringAnalysis({
@@ -132,7 +161,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
       ...(stableModeQuery?.methodHint ? { methodHint: stableModeQuery.methodHint } : {}),
       ...(stableModeQuery?.weldingMode ? { weldingMode: stableModeQuery.weldingMode } : {}),
     }),
-    enabled: Boolean(modeQuery) && trimmedQuery === debouncedQuery && modeReady,
+    enabled: useNearbyFallback && trimmedQuery === debouncedQuery && canSearch,
     staleTime: 15_000,
     retry: 1,
   })
@@ -197,7 +226,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
   const results = groups.flatMap((group) => group.items)
   // Если ввод изменился, старый список не показываем как результат нового запроса.
   const searching = canSearch && (
-    trimmedQuery !== debouncedQuery || (modeQuery ? (modeReady && mode.isPending) : (cards.isPending || parts.isPending || welds.isPending))
+    trimmedQuery !== debouncedQuery || (modeQuery ? (modeReady && (exploration.isPending || (useNearbyFallback && mode.isPending))) : (cards.isPending || parts.isPending || welds.isPending))
   )
   const hasError = cards.isError || parts.isError || welds.isError
   // Для обычного поиска предлагаем исправление ОДНОЙ технической марки,
@@ -428,14 +457,27 @@ export function GlobalSearchDialog({ onClose }: Props) {
                   Если речь о плазменной сварке, уточните способ в запросе.
                 </p>
               )}
-              <GlobalSearchModePreview
-                query={modeQuery}
-                data={mode.data}
-                isLoading={mode.isPending && modeReady}
-                isError={mode.isError}
-                onOpenCard={goTo}
-                onSelectMaterial={selectSuggestedMaterial}
-              />
+              {queryIssue ? (
+                <p className="rounded-control border border-border bg-surface-2/50 p-4 text-base text-text">{queryIssue}</p>
+              ) : !useNearbyFallback ? (
+                <GlobalSearchExploration
+                  query={modeQuery}
+                  data={exploration.data}
+                  isLoading={exploration.isPending && modeReady}
+                  isError={exploration.isError}
+                  onOpenCard={goTo}
+                  onSelectMaterial={selectSuggestedMaterial}
+                />
+              ) : (
+                <GlobalSearchModePreview
+                  query={modeQuery}
+                  data={mode.data}
+                  isLoading={mode.isPending && modeReady}
+                  isError={mode.isError}
+                  onOpenCard={goTo}
+                  onSelectMaterial={selectSuggestedMaterial}
+                />
+              )}
             </div>
           )}
 

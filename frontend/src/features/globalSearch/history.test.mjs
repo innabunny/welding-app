@@ -6,6 +6,8 @@ import {
   deleteSearchQuery,
   historyStorageKey,
   readSearchHistory,
+  readSearchDraft,
+  writeSearchDraft,
   writeSearchHistory,
 } from './history.ts'
 
@@ -80,4 +82,24 @@ test('заблокированное хранилище не приводит к
   }
   assert.deepEqual(readSearchHistory(1, storage), [])
   assert.doesNotThrow(() => writeSearchHistory(1, ['TIG'], storage))
+})
+
+test('черновик сохраняет пустую строку отдельно от истории', () => {
+  const storage = fakeStorage()
+  writeSearchHistory(1, ['TIG'], storage)
+  writeSearchDraft(1, '  ВНС-16 ', storage)
+  assert.equal(readSearchDraft(1, storage), '  ВНС-16 ')
+  writeSearchDraft(1, '', storage)
+  assert.equal(readSearchDraft(1, storage), '')
+  assert.deepEqual(readSearchHistory(1, storage), ['TIG'])
+})
+
+test('черновик отдельный для каждого пользователя и не берётся из истории', () => {
+  const storage = fakeStorage()
+  writeSearchHistory(2, ['MIG'], storage)
+  writeSearchDraft(1, 'T', storage)
+  assert.equal(readSearchDraft(1, storage), 'T')
+  assert.equal(readSearchDraft(2, storage), '')
+  writeSearchDraft(null, 'secret', storage)
+  assert.equal(readSearchDraft(null, storage), '')
 })
