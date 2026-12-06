@@ -339,6 +339,69 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
             "passes": first["passes"] if first else [],
         })
 
+    @action(detail=False, methods=["get"], url_path="engineering-analysis")
+    def engineering_analysis(self, request):
+        """Объяснимый анализ фактических полей карт, без LLM и смешивания методов.
+
+        Выпущенные карты — основа аналитики, черновики лишь перечисляются.
+        Возвращает цельный исходный режим и отдельно описательную статистику.
+        """
+        from .engineering import get_engineering_answer
+
+        process = request.query_params.get("process", "").strip().lower()
+        material = request.query_params.get("material", "").strip()
+        thickness = _thickness(request.query_params.get("thickness", ""), "thickness")
+        method_hint = request.query_params.get("method_hint", "").strip()
+        welding_mode = request.query_params.get("welding_mode", "").strip()
+        if (process not in WeldingMethod.Process.values or not material
+            or len(material) > 100 or thickness is None or thickness <= 0
+            or thickness > 1000 or method_hint not in ("", "manual", "mechanized")
+            or welding_mode not in ("", "непрерывный", "импульсный")):
+            return Response({"detail": "Укажите корректные способ, материал и толщину."},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        resolved = resolve_material_mark(material)
+        if resolved is None:
+            return Response({
+                "found": False, "material_recognized": False,
+                "suggested_materials": suggest_material_marks(material),
+                "summary": "Марка материала не найдена в справочнике.",
+                "source": None, "sources": [], "passes": [],
+                "facts": [], "statistics": [], "total_count": 0,
+            })
+        material_id, canonical = resolved
+        qs = (WeldingCard.objects.select_related(
+            "method", "equipment", "operation__part", "operation__seam",
+            "operation__seam__material_1", "operation__seam__material_2",
+            "filler", "tungsten", "shield_gas", "backing_gas",
+            "plasma_gas", "flux",
+        ).prefetch_related("passes")
+              .filter(method__process=process)
+              .filter(
+                  Q(passes__current_min__isnull=False)
+                  | Q(passes__current_max__isnull=False)
+                  | Q(passes__voltage_min__isnull=False)
+                  | Q(passes__voltage_max__isnull=False)
+                  | Q(passes__speed_min__isnull=False)
+                  | Q(passes__wire_speed_min__isnull=False)
+                  | Q(passes__gas_flow_min__isnull=False)
+                  | Q(passes__pulse_current__isnull=False)
+                  | Q(passes__beam_current__isnull=False)
+              )
+              .distinct())
+        if method_hint == "manual":
+            qs = qs.filter(method__name__icontains="ручн")
+        elif method_hint == "mechanized":
+            qs = qs.filter(method__name__icontains="механиз")
+        if welding_mode:
+            qs = qs.filter(welding_mode=welding_mode)
+        result = get_engineering_answer(qs, material_id=material_id,
+                                        material=canonical, thickness=thickness,
+                                        process=process)
+        result["material_recognized"] = True
+        result["suggested_materials"] = []
+        return Response(result)
+
     @action(detail=False, methods=["get"])
     def similar(self, request):
         """Подсказка режимов: что уже применяли на похожем соединении.

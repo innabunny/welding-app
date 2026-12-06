@@ -52,3 +52,26 @@ test('правильные названия и чужие слова не исп
   assert.equal(suggestProcessTerm('Нужен режим неплавящимся для ВНС-16 12 мм'), null)
   assert.equal(suggestProcessTerm('Найди деталь Кронштейн'), null)
 })
+
+test('распознаёт естественный вопрос без слова «режим»', () => {
+  assert.deepEqual(parseModeQuery('Как сварить TIG ВТ1-0 толщиной 4 мм?'),
+    mode('tig', 'ВТ1-0', '4'))
+})
+
+test('ручной и механизированный способы — отдельные признаки запроса', () => {
+  assert.deepEqual(parseModeQuery('Подбери ручную аргонодуговую сварку ВТ1-0 4 мм'), {
+    ...mode('tig', 'ВТ1-0', '4'), methodHint: 'manual',
+  })
+  assert.deepEqual(parseModeQuery('Режим механизированной аргонодуговой сварки ВТ1-0 4 мм'), {
+    ...mode('tig', 'ВТ1-0', '4'), methodHint: 'mechanized',
+  })
+})
+
+test('импульсный режим не смешивается с непрерывным', () => {
+  assert.deepEqual(parseModeQuery('Импульсный режим TIG ВТ1-0 4 мм'), {
+    ...mode('tig', 'ВТ1-0', '4'), weldingMode: 'импульсный',
+  })
+  assert.deepEqual(parseModeQuery('Непрерывный режим TIG ВТ1-0 4 мм'), {
+    ...mode('tig', 'ВТ1-0', '4'), weldingMode: 'непрерывный',
+  })
+})

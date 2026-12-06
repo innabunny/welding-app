@@ -110,3 +110,62 @@ export async function fetchMaterialSuggestions(fragment: string): Promise<string
   )
   return data.suggestions
 }
+
+/** Ответ аналитического поиска: цельный режим одной карты + проверяемая статистика. */
+export interface EngineeringSource {
+  id: number
+  cardNo: string
+  revision: number
+  isReleased: boolean
+  isDemo: boolean
+  method: string
+  equipment: string
+  thickness: string
+}
+
+export interface EngineeringPass {
+  no: number
+  /** Точные параметры прохода выбранной карты. */
+  details: string[]
+  /** Медианы из сопоставимой группы; никогда не подменяют режим источника. */
+  medians: Array<{ label: string; range: string; samples: number }>
+}
+
+export interface EngineeringAnswer {
+  found: boolean
+  materialRecognized: boolean
+  suggestedMaterials: string[]
+  summary: string
+  matchKind: 'exact' | 'nearby' | 'none'
+  totalCount: number
+  basisCount: number
+  releasedCount: number
+  isDemo: boolean
+  isDraftOnly: boolean
+  sampleLimited?: boolean
+  source: EngineeringSource | null
+  sources: EngineeringSource[]
+  facts: string[]
+  statistics: string[]
+  passes: EngineeringPass[]
+  conclusion: string
+}
+
+export async function fetchEngineeringAnalysis(params: {
+  process: string
+  material: string
+  thickness: string
+  methodHint?: 'manual' | 'mechanized'
+  weldingMode?: 'импульсный' | 'непрерывный'
+}): Promise<EngineeringAnswer> {
+  const { data } = await api.get<EngineeringAnswer>('/welding-cards/engineering-analysis/', {
+    params: {
+      process: params.process,
+      material: params.material,
+      thickness: params.thickness,
+      ...(params.methodHint ? { method_hint: params.methodHint } : {}),
+      ...(params.weldingMode ? { welding_mode: params.weldingMode } : {}),
+    },
+  })
+  return data
+}

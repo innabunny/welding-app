@@ -487,3 +487,116 @@ class ModePreviewTests(APITestCase):
         response = self.search()
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.data["source"]["is_released"])
+
+
+class EngineeringAnalysisApiTests(APITestCase):
+    """Интеграционные проверки формирования инженерного ответа из базы."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = get_user_model().objects.create_user(
+            username="engineering_test", role="technologist"
+        )
+        cls.steel = Material.objects.create(marka="АН-СТАЛЬ")
+        cls.titanium = Material.objects.create(marka="АН-ТИТАН")
+        cls.manual = WeldingMethod.objects.create(
+            id="analyt-tig-1", name="Ручная аргонодуговая сварка неплавящимся электродом",
+            process="tig",
+        )
+        cls.mechanized = WeldingMethod.objects.create(
+            id="analyt-tig-2", name="Механизированная аргонодуговая сварка",
+            process="tig",
+        )
+        cls.equipment = Equipment.objects.create(name="Tetrix тест", method=cls.manual)
+
+        def make(no, *, method=None, current="90", thickness="8", other_thickness=None,
+                 other_material=None, released=True, extra=None, pulse=False):
+            part = Part.objects.create(number=f"ANALYT-{no}", name="Аналитика")
+            seam = SeamSpec.objects.create(
+                part=part, number="1", joint_type="Стыковое", seam_type="прямой",
+                material_1=cls.steel, thickness_1=Decimal(thickness),
+                material_2=other_material or cls.steel,
+                thickness_2=Decimal(other_thickness or thickness),
+            )
+            operation = Operation.objects.create(part=part, seam=seam, number="010")
+            card = WeldingCard.objects.create(
+                operation=operation, card_no=f"ANALYT-{no}",
+                method=method or cls.manual,
+                equipment=cls.equipment if method is None else None,
+                welding_mode="импульсный" if pulse else "непрерывный",
+                is_released=released, extra=extra or {},
+            )
+            for i in (1, 2):
+                WeldPass.objects.create(
+                    card=card, no=i,
+                    current_min=Decimal(current), current_max=Decimal(current) + 10,
+                    voltage_min=Decimal("11"), voltage_max=Decimal("13"),
+                )
+            return card
+
+        cls.first = make("01")
+        cls.second = make("02", current="110")
+        cls.draft = make("03", current="500", released=False)
+        cls.demo = make("04", current="700", extra={"demo": True})
+        cls.other_method = make("05", method=cls.mechanized, current="300")
+        cls.mixed = make("06", current="900", thickness="2",
+                         other_material=cls.titanium, other_thickness="8")
+        cls.nearby = make("07", current="200", thickness="9.5")
+        cls.pulse = make("08", current="400", pulse=True)
+
+    def setUp(self):
+        self.client.force_authenticate(user=self.user)
+
+    def analyze(self, **params):
+        request = {"process": "tig", "material": "АН-СТАЛЬ", "thickness": "8"}
+        request.update(params)
+        response = self.client.get(reverse("welding-card-engineering-analysis"), request)
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data
+
+    def test_exact_analysis_uses_released_non_demo_cohort(self):
+        data = self.analyze()
+        self.assertTrue(data["found"])
+        self.assertEqual(data["match_kind"], "exact")
+        self.assertEqual(data["basis_count"], 2)
+        self.assertEqual(data["source"]["id"], self.first.pk)
+        self.assertEqual(data["passes"][0]["medians"][0]["range"], "100–110 А")
+        self.assertNotIn("900", str(data["passes"]))
+        self.assertEqual(len(data["passes"]), 2)
+
+    def test_same_material_wrong_side_thickness_not_found(self):
+        # В карте ANALYT-06 сталь 2 мм и титан 8 мм; она не сталь 8 мм.
+        data = self.analyze()
+        self.assertNotIn(self.mixed.pk, [row["id"] for row in data["sources"]])
+
+    def test_manual_explicitly_filters_mechanized(self):
+        data = self.analyze(method_hint="manual")
+        self.assertNotIn(self.other_method.pk, [row["id"] for row in data["sources"]])
+
+    def test_pulse_is_not_mixed_with_continuous(self):
+        data = self.analyze(welding_mode="импульсный")
+        self.assertEqual(data["source"]["id"], self.pulse.pk)
+        self.assertEqual(data["basis_count"], 1)
+
+    def test_nearest_thickness_is_clearly_labeled(self):
+        data = self.analyze(thickness="9.8")
+        self.assertEqual(data["match_kind"], "nearby")
+        self.assertEqual(data["source"]["id"], self.nearby.pk)
+        self.assertIn("аналог", data["summary"])
+
+    def test_far_thickness_does_not_invent_regime(self):
+        data = self.analyze(thickness="50")
+        self.assertFalse(data["found"])
+        self.assertIsNone(data["source"])
+
+    def test_unknown_material_not_replaced(self):
+        data = self.analyze(material="АН-НЕСУЩЕСТВУЕТ")
+        self.assertFalse(data["found"])
+        self.assertFalse(data["material_recognized"])
+
+    def test_rejects_bad_filter(self):
+        response = self.client.get(reverse("welding-card-engineering-analysis"), {
+            "process": "tig", "material": "АН-СТАЛЬ", "thickness": "8",
+            "method_hint": "invented",
+        })
+        self.assertEqual(response.status_code, 400)

@@ -9,6 +9,9 @@ export interface ModeQuery {
   thickness: string | null
   /** Способ предположен по слову «неплавящимся», а не явно назван пользователем. */
   processAssumed: boolean
+  /** Уточнение конкретного способа внутри группы, только если названо явно. */
+  methodHint?: 'manual' | 'mechanized'
+  weldingMode?: 'импульсный' | 'непрерывный'
 }
 
 type Process = 'tig' | 'mig' | 'plasma' | 'ebw' | 'diff' | 'contact' | 'laser'
@@ -80,15 +83,23 @@ export function parseModeQuery(query: string): ModeQuery | null {
 
   const { process, assumed } = parseProcess(text)
   const thickness = parseThickness(text)
-  const hasIntent = /режим|параметр|подбер|подбор|подобрать|рекоменд/iu.test(text)
+  const hasIntent = /режим|параметр|подбер|подбор|подобрать|рекоменд|как\s+свар|сколько\s+проход|технологи[юя]/iu.test(text)
     || Boolean(process && (thickness || /\d+(?:[.,]\d+)?\s*(?:мм|mm)(?![\p{L}])/iu.test(text)))
   if (!hasIntent) return null
 
+  const methodHint = /механизированн|автоматизированн/iu.test(text)
+    ? 'mechanized'
+    : /ручн|вручную/iu.test(text) ? 'manual' : null
+  const hasPulse = /импульсн/iu.test(text)
+  const hasContinuous = /непрерывн/iu.test(text)
+  const weldingMode = hasPulse === hasContinuous ? null : hasPulse ? 'импульсный' : 'непрерывный'
   return {
     process,
     material: parseMaterial(text),
     thickness,
     processAssumed: assumed,
+    ...(methodHint ? { methodHint } : {}),
+    ...(weldingMode ? { weldingMode } : {}),
   }
 }
 

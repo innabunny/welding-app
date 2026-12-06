@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate } from 'react-router'
-import { fetchMaterialSuggestions, fetchModePreview, fetchWeldingCards } from '@/shared/api/weldingCards'
+import { fetchEngineeringAnalysis, fetchMaterialSuggestions, fetchWeldingCards } from '@/shared/api/weldingCards'
 import { fetchParts } from '@/shared/api/technology'
 import { fetchWeldList } from '@/shared/api/welding'
 import { paths } from '@/layouts/navigation'
@@ -125,10 +125,12 @@ export function GlobalSearchDialog({ onClose }: Props) {
   const enabled = !modeQuery && searchText.length >= 2 && canSearch
   const mode = useQuery({
     queryKey: ['global-search', 'mode-preview', stableModeQuery],
-    queryFn: () => fetchModePreview({
+    queryFn: () => fetchEngineeringAnalysis({
       process: stableModeQuery?.process ?? '',
       material: stableModeQuery?.material ?? '',
       thickness: stableModeQuery?.thickness ?? '',
+      ...(stableModeQuery?.methodHint ? { methodHint: stableModeQuery.methodHint } : {}),
+      ...(stableModeQuery?.weldingMode ? { weldingMode: stableModeQuery.weldingMode } : {}),
     }),
     enabled: Boolean(modeQuery) && trimmedQuery === debouncedQuery && modeReady,
     staleTime: 15_000,
@@ -414,7 +416,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
           {canSearch && searching && (
             <div role="status" className="flex items-center justify-center gap-2 py-10 text-base text-muted">
               <LoaderCircle className="size-5 animate-spin" aria-hidden="true" />
-              {modeQuery ? 'Ищем параметры в технологических картах…' : 'Ищем карты, детали и сварные швы…'}
+              {modeQuery ? 'Анализируем технологические карты…' : 'Ищем карты, детали и сварные швы…'}
             </div>
           )}
 
