@@ -13,8 +13,9 @@ export function AppLayout() {
   const sidebarHidden = useSidebar((s) => s.hidden)
   // телеметрия оформлена по референсу заказчика: тёмная, своя палитра и шрифты
   const telemetry = location.pathname.startsWith(paths.telemetry)
-  // Мониторинговые таблицы используют всю ширину, обычные формы остаются ограниченными.
-  const widePage = location.pathname === paths.cards || location.pathname === `${paths.telemetry}/active`
+  // Таблицы и рабочее место технолога используют всю ширину, обычные формы ограничены.
+  const widePage = location.pathname === paths.cards || location.pathname === paths.engineeringSearch
+    || location.pathname === `${paths.telemetry}/active`
 
   if (!token) {
     const next = encodeURIComponent(location.pathname + location.search)

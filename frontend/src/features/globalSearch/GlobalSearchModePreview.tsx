@@ -1,7 +1,8 @@
 import type { EngineeringAnswer } from '@/shared/api/weldingCards'
 import type { ModeQuery } from './modeQuery'
-import { CompactSearchCards } from './CompactSearchCards'
-import { uniqueCards } from './compactAnswer'
+import { QuickSearchPasses, QuickSearchComparison } from './QuickSearchPasses'
+import { CompactSearchCardLinks } from './CompactSearchCards'
+import { uniqueCards, comparisonPassRows } from './compactAnswer'
 
 interface Props {
   query: ModeQuery
@@ -36,13 +37,25 @@ export function GlobalSearchModePreview({ query, data, isLoading, isError, onOpe
     )
   }
   const cards = uniqueCards([data.source, ...data.sources])
+  const otherCards = cards.filter((card) => card.id !== data.source?.id)
   return (
     <article aria-label="Найденные технологические карты" className="space-y-3 text-base text-text">
       <header>
         <h3 className="font-semibold">{data.matchKind === 'nearby' ? 'Карты с близкой толщиной' : 'Технологические карты'} · {cards.length}</h3>
         {data.matchKind === 'nearby' && <p className="mt-1 text-sm text-muted">Точного совпадения для {query.thickness?.replace('.', ',')} мм нет.</p>}
       </header>
-      <CompactSearchCards cards={cards} onOpenCard={onOpenCard} />
+      <section className="space-y-2 rounded-control border border-border bg-surface-2/40 p-3 sm:p-4">
+        <h4 className="font-semibold">{data.source.method}</h4>
+        <p className="text-sm text-muted">Толщина {data.source.thickness} мм · режим из карты {data.source.cardNo}</p>
+        <p className="text-sm text-muted">{data.facts.filter((fact) => !fact.startsWith('Способ:')).join(' ')}</p>
+        <QuickSearchPasses rows={data.passes.map(({ no, details }) => ({ no, details }))} />
+        <QuickSearchComparison rows={comparisonPassRows(data.passes.map(({ no, medians }) => ({ no, parameters: medians })))} />
+        <CompactSearchCardLinks cards={[data.source]} onOpenCard={onOpenCard} />
+        {otherCards.length > 0 && <div className="space-y-1.5">
+          <p className="text-xs text-muted">Другие найденные карты ({otherCards.length})</p>
+          <CompactSearchCardLinks cards={otherCards} onOpenCard={onOpenCard} />
+        </div>}
+      </section>
       {data.sampleLimited && <p className="text-sm text-muted">Показана часть найденных карт. Уточните запрос.</p>}
     </article>
   )

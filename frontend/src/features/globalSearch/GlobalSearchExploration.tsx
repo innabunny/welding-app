@@ -1,7 +1,9 @@
+import { BookOpenText } from 'lucide-react'
 import type { EngineeringExploreAnswer } from '@/shared/api/weldingCards'
 import type { ModeQuery } from './modeQuery'
-import { CompactSearchCards, CompactSearchCardLinks } from './CompactSearchCards'
-import { conditionNotes, exampleCards, shortDetails, uniqueCards } from './compactAnswer'
+import { CompactSearchCardLinks } from './CompactSearchCards'
+import { conditionNotes, exampleCards, shortDetails, uniqueCards, quickPassRows, exampleConditions, comparisonPassRows } from './compactAnswer'
+import { QuickSearchPasses, QuickSearchComparison } from './QuickSearchPasses'
 
 interface Props {
   query: ModeQuery
@@ -12,7 +14,7 @@ interface Props {
   onSelectMaterial: (material: string) => void
 }
 
-/** Краткий ответ в модальном поиске. Полные режимы доступны в самих картах. */
+/** Содержательный ответ по картам, компактный режим и прямые ссылки. */
 export function GlobalSearchExploration({ query, data, isLoading, isError, onOpenCard, onSelectMaterial }: Props) {
   if (!query.material) {
     return <p className="text-base text-muted">Укажите марку материала, например 12Х18Н10Т.</p>
@@ -41,31 +43,36 @@ export function GlobalSearchExploration({ query, data, isLoading, isError, onOpe
   }
 
   const cards = uniqueCards(data.examples.flatMap(exampleCards))
-  const hasSpecificAnswer = data.examples.some((example) => shortDetails(example, query.goal).length > 0)
+  const modeQuestion = !query.goal || query.goal === 'root'
 
   return (
     <article aria-label="Результат по технологическим картам" className="space-y-3 text-base text-text">
       <header>
-        <h3 className="font-semibold">Технологические карты · {data.sourcesCount}</h3>
-        <p className="mt-0.5 text-sm text-muted">{query.material}{query.thickness ? ` · ${query.thickness.replace('.', ',')} мм` : ''}</p>
-        {cards.length < data.sourcesCount && <p className="text-sm text-muted">В ответе: {cards.length} из {data.sourcesCount}</p>}
+        <h3 className="flex items-center gap-2 font-semibold"><BookOpenText className="size-5 text-primary" aria-hidden /> Анализ технологического опыта</h3>
+        <p className="mt-1 text-sm text-muted">{query.material}{query.thickness ? ` · ${query.thickness.replace('.', ',')} мм` : ''} · найдено карт: {data.sourcesCount}{cards.length < data.sourcesCount && ` · в ответе: ${cards.length}`}</p>
       </header>
-      {hasSpecificAnswer ? (
-        <div className="divide-y divide-border">
-          {data.examples.map((example) => {
-            const details = shortDetails(example, query.goal)
-            return (
-              <section key={example.source.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
-                <h4 className="text-sm font-semibold">{example.source.method}</h4>
-                <p className="text-sm text-muted">{example.context?.filter((line) => /^(Материал [12]|Толщины сторон):/u.test(line)).join(' · ') || `${example.source.thickness} мм`}</p>
-                {details.length > 0 ? <p className="text-sm">{details.join('; ')}</p> : <p className="text-sm text-muted">Параметр не указан.</p>}
-                <CompactSearchCardLinks cards={exampleCards(example)} onOpenCard={onOpenCard} />
-              </section>
-            )
-          })}
-        </div>
-      ) : <CompactSearchCards cards={cards} onOpenCard={onOpenCard} />}
-      {query.goal === 'process' && !hasSpecificAnswer && <p className="text-sm text-muted">Присадка в найденных картах не указана.</p>}
+      <div className="space-y-3">
+        {data.examples.map((example) => {
+          const rows = quickPassRows(example, query.goal)
+          const details = shortDetails(example, query.goal)
+          const otherCards = exampleCards(example).filter((card) => card.id !== example.source.id)
+          return <section key={example.source.id} className="space-y-2 rounded-control border border-border bg-surface-2/40 p-3 sm:p-4">
+            <h4 className="font-semibold">{example.source.method}</h4>
+            <p className="text-sm text-muted">{exampleConditions(example).join(' · ')}</p>
+            {modeQuestion ? <>
+              <p className="text-sm text-muted">Режим из карты {example.source.cardNo}{query.goal !== 'root' && ` · проходов: ${example.passCount}`}</p>
+              {rows.length ? <QuickSearchPasses rows={rows} /> : <p className="text-sm text-muted">Параметры проходов не указаны.</p>}
+              {example.context?.filter((line) => /^(Электрод|Защитный газ|Газ на поддув|Плазмообразующий газ|Флюс|Термообработка):/u.test(line)).map((line) => <p key={line} className="text-sm">{line}</p>)}
+            </> : details.length ? <p className="text-sm leading-relaxed">{details.join(' · ')}</p> : <p className="text-sm text-muted">Параметр не указан.</p>}
+            {modeQuestion && <QuickSearchComparison rows={comparisonPassRows(example.orientations)} />}
+            <CompactSearchCardLinks cards={[example.source]} onOpenCard={onOpenCard} />
+            {otherCards.length > 0 && <div className="space-y-1.5">
+              <p className="text-xs text-muted">Другие карты группы ({otherCards.length})</p>
+              <CompactSearchCardLinks cards={otherCards} onOpenCard={onOpenCard} />
+            </div>}
+          </section>
+        })}
+      </div>
       {notes.length > 0 && <p className="text-sm text-muted">{notes.join(' ')}</p>}
     </article>
   )

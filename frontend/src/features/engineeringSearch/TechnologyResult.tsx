@@ -11,6 +11,7 @@ import { EmptyState, ErrorState, SkeletonRows } from '@/shared/ui/States'
 import { Table, Th, Td, Tr } from '@/shared/ui/Table'
 import { paths } from '@/layouts/navigation'
 import { cn } from '@/shared/lib/cn'
+import { QuickSearchComparison } from '@/features/globalSearch/QuickSearchPasses'
 import { methodOptions, selectOption, type TechnologyOption } from './selection'
 
 function range(lo: string | null, hi: string | null): string {
@@ -57,11 +58,12 @@ function SourceResult({ option, firstOnly }: { option: TechnologyOption; firstOn
   const card = result.data
   const context = [card.equipmentName, card.weldingMode, seam.data?.jointType].filter(Boolean).join(' · ')
   const materials = [ ['Присадка', card.fillerText], ['Электрод', card.tungstenText], ['Защитный газ', card.shieldGasText], ['Газ на поддув', card.backingGasText], ['Плазмообразующий газ', card.plasmaGasText], ['Флюс', card.fluxText], ['Термообработка', card.heatTreatment] ].filter(([, value]) => value)
-  return <div className="grid min-w-0 items-start gap-[18px] xl:grid-cols-[minmax(0,1.65fr)_minmax(260px,1fr)]">
+  return <div className="grid min-w-0 items-start gap-[18px] xl:grid-cols-[minmax(0,13fr)_minmax(0,7fr)]">
     <Panel title={firstOnly ? 'Параметры первого прохода' : 'Ориентировочный режим'} subtitle={card.methodName} className="min-w-0" action={<Link to={`${paths.cards}/${card.id}`} className="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline">{card.cardNo}<ArrowUpRight className="size-4" aria-hidden /></Link>}>
       <div className="mb-4 space-y-1 text-sm">
         <p>{side(card.material1Marka, card.seamThickness1)}{(card.material2Marka || card.seamThickness2 !== null) && <> / {side(card.material2Marka, card.seamThickness2)}</>}</p>
         {context && <p className="text-muted">{context}</p>}
+        <p className="text-muted">Проходов: {card.passes.length} · карт в группе: {option.sources.length}</p>
         <p className="text-muted">{card.partNumber} · шов {card.seamNumber} · оп. {card.operationNumber}</p>
       </div>
       <PassTable card={card} firstOnly={firstOnly} />
@@ -71,7 +73,7 @@ function SourceResult({ option, firstOnly }: { option: TechnologyOption; firstOn
     <Panel title="Эскиз соединения" subtitle={`Из карты ${card.cardNo}`} className="min-w-0">
       {card.grooveSvg ? <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(card.grooveSvg)}`} alt={`Эскиз разделки карты ${card.cardNo}`} className="max-h-64 w-full rounded-control border border-border bg-white object-contain p-2" /> : <EmptyState title="Эскиз не заполнен" description="В исходной карте нет сохранённого эскиза." />}
       <dl className="mt-3 space-y-2 text-sm">
-        {([['Разделка', card.grooveType === 'I' ? 'Без скоса' : card.grooveType === 'V' ? 'V-образная' : card.grooveType], ['Угол', card.grooveAngle == null ? '' : `${num(card.grooveAngle)}°`], ['Зазор', card.grooveGap == null ? '' : `${num(card.grooveGap)} мм`], ['Притупление', card.grooveRoot == null ? '' : `${num(card.grooveRoot)} мм`]]).filter(([, value]) => value).map(([label, value]) => <div key={label} className="flex justify-between gap-3"><dt className="text-muted">{label}</dt><dd className="font-medium">{value}</dd></div>)}
+        {([['Разделка', card.grooveType === 'I' ? 'Без скоса' : card.grooveType === 'V' ? 'V-образная' : card.grooveType], ['Угол', card.grooveAngle == null ? '' : `${num(card.grooveAngle)}°`], ['Зазор', card.grooveGap == null ? '' : `${num(card.grooveGap)} мм`], ['Притупление', card.grooveRoot == null ? '' : `${num(card.grooveRoot)} мм`], ['Ширина шва f', card.grooveWidth == null ? '' : `${num(card.grooveWidth)} мм`], ['Усиление', card.grooveCap == null ? '' : `${num(card.grooveCap)} мм`], ['Обратное усиление', card.grooveRootCap == null ? '' : `${num(card.grooveRootCap)} мм`]]).filter(([, value]) => value).map(([label, value]) => <div key={label} className="flex justify-between gap-3"><dt className="text-muted">{label}</dt><dd className="font-medium">{value}</dd></div>)}
       </dl>
     </Panel>
   </div>
@@ -94,7 +96,8 @@ export function TechnologyResult({ options, firstOnly, nearby }: { options: Tech
         </section>)}
       </div>
     </Panel>
-    <Panel title="Источники выбранного варианта" subtitle={`${selected.sources.length} карт(ы) · сопоставимые условия`}>
+    <Panel title="Источники выбранного варианта" subtitle="Карты, использованные для выбранного варианта">
+      {selected.comparison.length > 0 && <div className="mb-3"><QuickSearchComparison rows={selected.comparison} /></div>}
       <div className="flex flex-wrap gap-2">{selected.sources.map((source) => <Link key={source.id} to={`${paths.cards}/${source.id}`} className="inline-flex items-center gap-2 rounded-control bg-primary-soft px-3 py-2 text-sm font-semibold text-primary hover:underline"><FileText className="size-4" aria-hidden />{source.cardNo}<ArrowUpRight className="size-3.5" aria-hidden /></Link>)}</div>
     </Panel>
   </div>

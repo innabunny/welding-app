@@ -31,3 +31,14 @@ test('аналог по близкой толщине не смешивает к
   assert.deepEqual(technologyOptions({ found: false }), [])
   assert.deepEqual(technologyOptions(undefined, { found: false }), [])
 })
+
+test('статистика остаётся в своей группе и не переносится на соседний вариант', () => {
+  const data = { ...exploration, examples: [
+    { ...example(source, [source, second]), orientations: [{ no: 1, parameters: [
+      { label: 'Ток', range: '100–120 А', samples: 2, kind: 'bounds' },
+    ] }] }, example(other, [other]),
+  ] }
+  const options = technologyOptions(data)
+  assert.deepEqual(options[0].comparison, [{ no: 1, details: ['Ток: 100–120 А (медианные границы, карт: 2)'] }])
+  assert.deepEqual(options[1].comparison, [])
+})
