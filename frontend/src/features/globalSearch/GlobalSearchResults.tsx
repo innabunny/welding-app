@@ -70,21 +70,21 @@ export function GlobalSearchResults({ groups, activeIndex, onHover, onSelect }: 
                       onMouseEnter={() => onHover(index)}
                       onClick={() => onSelect(item.path)}
                       className={cn(
-                        'group flex w-full cursor-pointer items-center gap-3 rounded-control px-3 py-3 text-left transition-colors',
+                        'group flex w-full cursor-pointer items-center gap-3 rounded-control px-3 py-2 text-left transition-colors',
                         index === activeIndex ? 'bg-primary-soft' : 'hover:bg-surface-2'
                       )}
                     >
-                      <span className="grid size-10 shrink-0 place-items-center rounded-control border border-border bg-surface text-primary">
+                      <span className="grid size-8 shrink-0 place-items-center rounded-control border border-border bg-surface text-primary">
                         <Icon className="size-5" aria-hidden="true" />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-base font-semibold text-text">{item.title}</span>
-                        <span className="mt-0.5 block truncate text-base text-muted">{item.subtitle}</span>
+                        <span className="block truncate text-base font-semibold text-primary group-hover:underline">{item.title}</span>
+                        <span className="mt-0.5 block truncate text-sm text-muted">{item.subtitle}</span>
                         {item.details && (
-                          <span className="mt-0.5 block truncate text-base text-muted">{item.details}</span>
+                          <span className="mt-0.5 block truncate text-sm text-muted">{item.details}</span>
                         )}
                       </span>
-                      <ArrowUpRight className="size-4 shrink-0 text-muted group-hover:text-primary" aria-hidden="true" />
+                      <ArrowUpRight className="size-4 shrink-0 text-primary" aria-hidden="true" />
                     </button>
                   </li>
                 )

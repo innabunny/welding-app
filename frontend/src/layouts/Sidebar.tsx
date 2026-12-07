@@ -1,3 +1,4 @@
+import { PortalBrand } from '@/shared/ui/PortalBrand'
 import { LogOut } from 'lucide-react'
 import { NavLink } from 'react-router'
 import { roleLabels } from '@/features/auth/roles'
@@ -35,13 +36,7 @@ export function Sidebar({ hidden }: { hidden: boolean }) {
       )}
     >
       <div className="hidden items-center gap-3 px-2 pb-[26px] pt-1 md:flex">
-        <div className="grid size-[38px] place-items-center rounded-tile bg-primary text-lg font-bold text-white">
-          СП
-        </div>
-        <div>
-          <strong className="block text-nav leading-tight">Сварочное производство</strong>
-          <span className="text-xs text-muted">Цифровой контроль</span>
-        </div>
+        <PortalBrand />
       </div>
 
       <nav aria-label="Разделы" className="flex gap-0.5 overflow-x-auto md:block md:overflow-y-auto md:overflow-x-hidden">

@@ -5,7 +5,7 @@ from django.db import models
 
 class User(AbstractUser):
     """Пользователь портала. Наследуем AbstractUser, чтобы получить
-    логин, пароль и права из коробки, и дописать своё."""
+    логин, пароль и права из коробки."""
 
     class Role(models.TextChoices):
         ADMIN = "admin", "Администратор"

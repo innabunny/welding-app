@@ -5,6 +5,7 @@ import {
   Gauge,
   House,
   Layers,
+  Sparkles,
   UserRound,
   Wrench,
   Zap,
@@ -15,6 +16,7 @@ export const paths = {
   dashboard: '/',
   welds: '/welds',
   telemetry: '/telemetry',
+  engineeringSearch: '/engineering-search',
   cards: '/cards',
   parts: '/parts',
   materials: '/materials',
@@ -46,6 +48,7 @@ export const navigation: NavGroup[] = [
       { to: paths.dashboard, label: 'Рабочий стол', icon: House },
       { to: paths.welds, label: 'Сварные швы', icon: Activity },
       { to: paths.telemetry, label: 'Телеметрия', icon: Gauge },
+      { to: paths.engineeringSearch, label: 'Интеллектуальный поиск', icon: Sparkles },
     ],
   },
   {

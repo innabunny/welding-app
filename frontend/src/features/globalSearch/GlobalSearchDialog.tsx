@@ -1,30 +1,27 @@
 import { useQuery } from '@tanstack/react-query'
 import {
-  Activity,
-  ArrowUpRight,
-  FileText,
-  Gauge,
+  ArrowRight,
   History,
   Trash2,
-  Layers3,
   LoaderCircle,
   Search,
   Sparkles,
   X,
-  type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate } from 'react-router'
-import { fetchEngineeringAnalysis, fetchEngineeringExploration, fetchMaterialSuggestions, fetchWeldingCards } from '@/shared/api/weldingCards'
+import { fetchMaterialSuggestions, fetchWeldingCards } from '@/shared/api/weldingCards'
 import { fetchParts } from '@/shared/api/technology'
 import { fetchWeldList } from '@/shared/api/welding'
 import { paths } from '@/layouts/navigation'
 import { useSession } from '@/shared/api/session'
 import { GlobalSearchResults, type GlobalSearchGroup } from './GlobalSearchResults'
 import { prepareGlobalSearchQuery } from './query'
-import { getEngineeringQueryIssue, parseModeQuery, suggestProcessTerm } from './modeQuery'
+import { parseModeQuery, suggestProcessTerm } from './modeQuery'
 import { GlobalSearchModePreview } from './GlobalSearchModePreview'
 import { GlobalSearchExploration } from './GlobalSearchExploration'
+import { useEngineeringSearch } from './useEngineeringSearch'
+import { engineeringSearchPath } from './engineeringSearchPath'
 import { addSearchQuery, deleteSearchQuery, readSearchHistory, writeSearchHistory, readSearchDraft, writeSearchDraft } from './history'
 
 
@@ -123,48 +120,8 @@ export function GlobalSearchDialog({ onClose }: Props) {
   const searchText = prepareGlobalSearchQuery(debouncedQuery)
   const modeQuery = parseModeQuery(trimmedQuery)
   const processCorrection = suggestProcessTerm(trimmedQuery)
-  const stableModeQuery = parseModeQuery(debouncedQuery)
-  const queryIssue = stableModeQuery ? getEngineeringQueryIssue(debouncedQuery) : null
-  const modeReady = Boolean(stableModeQuery?.material) && !queryIssue
   const enabled = !modeQuery && searchText.length >= 2 && canSearch
-  const exploration = useQuery({
-    queryKey: ['global-search', 'engineering-explore', stableModeQuery],
-    queryFn: () => fetchEngineeringExploration({
-      goal: stableModeQuery?.goal ?? 'mode',
-      material: stableModeQuery?.material ?? '',
-      ...(stableModeQuery?.process ? { process: stableModeQuery.process } : {}),
-      ...(stableModeQuery?.thickness ? { thickness: stableModeQuery.thickness } : {}),
-      ...(stableModeQuery?.methodHint ? { methodHint: stableModeQuery.methodHint } : {}),
-      ...(stableModeQuery?.weldingMode ? { weldingMode: stableModeQuery.weldingMode } : {}),
-      ...(stableModeQuery?.grooveType ? { grooveType: stableModeQuery.grooveType } : {}),
-      ...(stableModeQuery?.jointType ? { jointType: stableModeQuery.jointType } : {}),
-      ...(stableModeQuery?.standard ? { standard: stableModeQuery.standard } : {}),
-      ...(stableModeQuery?.legSize ? { legSize: stableModeQuery.legSize } : {}),
-    }),
-    enabled: modeReady
-      && trimmedQuery === debouncedQuery && canSearch,
-    staleTime: 15_000,
-    retry: 1,
-  })
-
-  // Сохраняем прежний поиск аналогов, только если точный общий запрос
-  // не нашёл данных и при переходе к старому API не потеряются фильтры.
-  const useNearbyFallback = Boolean(!queryIssue && exploration.data?.found === false && exploration.data.materialRecognized
-    && stableModeQuery?.process && stableModeQuery.thickness && !stableModeQuery.goal
-    && !stableModeQuery.grooveType && !stableModeQuery.jointType && !stableModeQuery.standard && !stableModeQuery.legSize)
-  const mode = useQuery({
-    queryKey: ['global-search', 'mode-preview', stableModeQuery],
-    queryFn: () => fetchEngineeringAnalysis({
-      process: stableModeQuery?.process ?? '',
-      material: stableModeQuery?.material ?? '',
-      thickness: stableModeQuery?.thickness ?? '',
-      ...(stableModeQuery?.methodHint ? { methodHint: stableModeQuery.methodHint } : {}),
-      ...(stableModeQuery?.weldingMode ? { weldingMode: stableModeQuery.weldingMode } : {}),
-    }),
-    enabled: useNearbyFallback && trimmedQuery === debouncedQuery && canSearch,
-    staleTime: 15_000,
-    retry: 1,
-  })
+  const { exploration, mode, useNearbyFallback, modeReady, queryIssue } = useEngineeringSearch(debouncedQuery, trimmedQuery === debouncedQuery && canSearch)
 
   const cards = useQuery({
     queryKey: ['global-search', 'cards', searchText],
@@ -452,10 +409,7 @@ export function GlobalSearchDialog({ onClose }: Props) {
           {canSearch && modeQuery && !searching && (
             <div className="space-y-3">
               {modeQuery.processAssumed && (
-                <p className="rounded-control border border-border bg-surface-2/60 p-3 text-sm text-muted">
-                  По слову «неплавящимся» предварительно определили TIG.
-                  Если речь о плазменной сварке, уточните способ в запросе.
-                </p>
+                <p className="text-sm text-muted">Предполагаем TIG. Для плазменной сварки уточните способ.</p>
               )}
               {queryIssue ? (
                 <p className="rounded-control border border-border bg-surface-2/50 p-4 text-base text-text">{queryIssue}</p>
@@ -477,6 +431,12 @@ export function GlobalSearchDialog({ onClose }: Props) {
                   onOpenCard={goTo}
                   onSelectMaterial={selectSuggestedMaterial}
                 />
+              )}
+              {!queryIssue && modeQuery.material && (
+                <button type="button" onClick={() => goTo(engineeringSearchPath(trimmedQuery))}
+                  className="inline-flex items-center gap-2 rounded-control bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover">
+                  Открыть интеллектуальный поиск <ArrowRight className="size-4" aria-hidden />
+                </button>
               )}
             </div>
           )}
@@ -539,9 +499,9 @@ export function GlobalSearchDialog({ onClose }: Props) {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface-2/40 px-4 py-3 text-sm text-muted sm:px-6">
-          <span>Ищем в картах, деталях и сварных швах · нормативка пока не подключена</span>
+          <span>Поиск по картам, деталям и сварным швам</span>
           <span className="hidden items-center gap-2 sm:flex">
-            <kbd className="rounded-tag border border-border px-1.5 py-0.5">↑↓</kbd> выбор
+            <kbd className="rounded-tag border border-border px-1.5 py-0.5">{modeQuery ? 'Tab' : '↑↓'}</kbd> выбор
             <kbd className="rounded-tag border border-border px-1.5 py-0.5">Enter</kbd> открыть
             <kbd className="rounded-tag border border-border px-1.5 py-0.5">Esc</kbd> закрыть
           </span>

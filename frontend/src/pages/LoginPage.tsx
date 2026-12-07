@@ -1,3 +1,4 @@
+import { PortalBrand } from '@/shared/ui/PortalBrand'
 import { useMutation } from '@tanstack/react-query'
 import { useState, type FormEvent } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router'
@@ -41,13 +42,7 @@ export function LoginPage() {
         className="w-full max-w-sm rounded-card border border-border bg-surface p-7 shadow-card"
       >
         <div className="mb-6 flex items-center gap-3">
-          <div className="grid size-[38px] place-items-center rounded-tile bg-primary text-lg font-bold text-white">
-            СП
-          </div>
-          <div>
-            <strong className="block text-nav leading-tight">Сварочное производство</strong>
-            <span className="text-xs text-muted">Вход в портал</span>
-          </div>
+          <PortalBrand login />
         </div>
 
         <div className="grid gap-4">

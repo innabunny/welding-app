@@ -9,6 +9,7 @@ import { CardSheetPage } from '@/pages/CardSheetPage'
 import { CardsPage } from '@/pages/CardsPage'
 import { CardTapsPage } from '@/pages/CardTapsPage'
 import { DashboardPage } from '@/pages/DashboardPage'
+import { EngineeringSearchPage } from '@/pages/EngineeringSearchPage'
 import { EquipmentPage } from '@/pages/EquipmentPage'
 import { EquipmentTelemetryPage } from '@/pages/EquipmentTelemetryPage'
 import { LoginPage } from '@/pages/LoginPage'
@@ -73,6 +74,11 @@ export const router = createBrowserRouter([
         path: `${paths.telemetry}/debug`,
         element: <TelemetryDebugPage />,
         handle: { crumb: 'Телеметрия: проверка данных' } satisfies RouteHandle,
+      },
+      {
+        path: paths.engineeringSearch,
+        element: <EngineeringSearchPage />,
+        handle: { crumb: 'Интеллектуальный поиск' } satisfies RouteHandle,
       },
       {
         path: paths.cards,
