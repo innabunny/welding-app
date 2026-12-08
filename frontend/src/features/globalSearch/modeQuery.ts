@@ -119,7 +119,8 @@ export function parseModeQuery(query: string): ModeQuery | null {
   const weldingMode = hasPulse === hasContinuous ? null : hasPulse ? 'импульсный' : 'непрерывный'
   const grooveType = text.match(/разделк[\p{L}]*\s+([СC]\d{1,3})(?![\p{L}\d])/iu)?.[1]?.toLocaleUpperCase('ru-RU')
   const jointType = text.match(/соединени[\p{L}]*\s+([ТT]\d{1,3})(?![\p{L}\d])/iu)?.[1]?.toLocaleUpperCase('ru-RU')
-  const standard = text.match(/(?<![\p{L}\d])ост\s*([0-9]{1,3}\s*[-–]\s*[0-9]{2,6})/iu)?.[1]?.replace(/\s+/gu, '')
+  const standardMatch = text.match(/(?<![\p{L}\d])(гост|ост)\s*(\d{1,6}\s*[-–]\s*\d{2,6})/iu)
+  const standard = standardMatch?.[1] && standardMatch[2] ? `${standardMatch[1].toLocaleUpperCase('ru-RU')} ${standardMatch[2].replace(/\s+/gu, '')}` : null
   const legSize = text.match(/катет[\p{L}]*\s+(\d+(?:[.,]\d+)?\s*\+\s*\d+(?:[.,]\d+)?)/iu)?.[1]?.replace(/\s+/gu, '')
   const material = parseMaterial(text)
   return {
@@ -132,7 +133,7 @@ export function parseModeQuery(query: string): ModeQuery | null {
     ...(goal ? { goal } : {}),
     ...(grooveType ? { grooveType } : {}),
     ...(jointType ? { jointType } : {}),
-    ...(standard ? { standard: `ОСТ ${standard}` } : {}),
+    ...(standard ? { standard } : {}),
     ...(legSize ? { legSize } : {}),
     ...(!material && /нержавейк|нержавеющ/iu.test(text) ? { materialFamily: 'stainless' as const } : {}),
   }

@@ -628,10 +628,11 @@ class EngineeringExplorationApiTests(EngineeringAnalysisApiTests):
         response = self.explore(goal="root", thickness="", groove_type="C21", standard="ОСТ 92-1021")
         self.assertEqual(response.status_code, 200, response.data)
         data = response.data
+        self.assertFalse(data["found"])
+        data = self.explore(goal="root", thickness="", groove_type="C21").data
         self.assertTrue(data["found"])
         self.assertEqual(data["examples"][0]["source"]["id"], self.first.pk)
         self.assertIn("корневым", " ".join(data["limitations"]))
-        self.assertIn("проверить нельзя", " ".join(data["limitations"]))
         unmatched = self.explore(goal="root", groove_type="С22")
         self.assertFalse(unmatched.data["found"])
 

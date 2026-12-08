@@ -1,4 +1,5 @@
 import type {
+  CardRevisionHistoryItem,
   SimilarParams,
   SimilarResponse,
   WeldingCard,
@@ -32,6 +33,21 @@ export async function fetchWeldingCards(filters: WeldingCardFilters): Promise<We
 
 export async function fetchWeldingCard(id: number): Promise<WeldingCard> {
   const { data } = await api.get<WeldingCard>(`/welding-cards/${id}/`)
+  return data
+}
+
+export async function fetchCardRevisions(id: number): Promise<WeldingCardListItem[]> {
+  const { data } = await api.get<WeldingCardListItem[]>(`/welding-cards/${id}/revisions/`)
+  return data
+}
+
+export async function fetchCardRevisionHistory(id: number): Promise<CardRevisionHistoryItem[]> {
+  const { data } = await api.get<CardRevisionHistoryItem[]>(`/welding-cards/${id}/revision-changes/`)
+  return data
+}
+
+export async function createCardRevision(id: number): Promise<WeldingCard> {
+  const { data } = await api.post<WeldingCard>(`/welding-cards/${id}/new-revision/`)
   return data
 }
 

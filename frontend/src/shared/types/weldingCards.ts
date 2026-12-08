@@ -1,3 +1,4 @@
+import type { GeometryInput, JointGeometry } from './technology'
 import type { DecimalString, IsoDateTime } from './common'
 
 export type WeldingModeValue = 'непрерывный' | 'импульсный' | ''
@@ -21,8 +22,22 @@ export interface WeldingCardListItem {
   equipmentName: string
   passesCount: number
   isReleased: boolean
+  isArchived: boolean
   authorName: string
   createdAt: IsoDateTime
+}
+
+export interface RevisionChange {
+  label: string
+  field: string
+  passNo: number | null
+  before: string
+  after: string
+}
+
+export interface CardRevisionHistoryItem extends WeldingCardListItem {
+  previousRevision: number | null
+  changes: RevisionChange[]
 }
 
 export interface WeldPass {
@@ -78,6 +93,8 @@ export interface WeldingCardWrite {
   plasmaNozzleD: DecimalString | null
   heatTreatment: string
   // разделка кромок: '' — эскиза нет; I / V / X — тип разделки
+  geometryId?: number | null
+  geometryInput?: GeometryInput | null
   grooveType: string
   grooveAngle: DecimalString | null
   grooveGap: DecimalString | null
@@ -93,7 +110,9 @@ export interface WeldingCardWrite {
 }
 
 export interface WeldingCard extends WeldingCardWrite {
+  geometry?: JointGeometry | null
   id: number
+  isArchived: boolean
   operationId: number
   // ниже — по цепочке операция → деталь / шов, только чтение
   operationNumber: string
@@ -134,7 +153,7 @@ export interface WeldingCardFilters {
   thicknessFrom?: string
   thicknessTo?: string
   /** '1' — выпущенные, '0' — черновики */
-  released?: '' | '1' | '0'
+  released?: '' | '1' | '0' | 'archived'
 }
 
 export interface SimilarParams {

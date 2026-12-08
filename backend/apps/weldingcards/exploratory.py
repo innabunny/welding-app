@@ -85,6 +85,8 @@ def _relevant(record, goal):
         if not groove:
             return []
         vals = [f"Разделка {groove}"]
+        if record.get("groove_code"):
+            vals.append(f"{record.get('groove_standard') or ''} {record['groove_code']}".strip())
         for field, name, unit in (("groove_angle", "угол", "°"),
                                   ("groove_gap", "зазор", "мм"),
                                   ("groove_root", "притупление", "мм")):
@@ -109,7 +111,7 @@ def _comparison_key(record):
                     json.dumps(p.get("technical_extra") or {}, sort_keys=True, default=str))
                    for p in sorted(record["passes"], key=lambda p: p["no"]))
     return (_signature(record), *(_number(record.get(field)) for field in
-            ("groove_width", "groove_cap", "groove_root_cap", "plasma_nozzle_d", "seam_diameter")),
+            ("groove_width", "groove_toe", "groove_cap", "groove_root_cap", "plasma_nozzle_d", "seam_diameter")),
             record.get("heat_treatment") or "",
             json.dumps(record.get("technical_extra") or {}, sort_keys=True, default=str), scheme)
 
@@ -207,7 +209,7 @@ def explore_records(records, *, material, goal, thickness=None,
         raise ValueError("Неизвестный тип запроса")
     limitations = []
     if standard:
-        limitations.append(f"Соответствие {standard} проверить нельзя: нормативный документ не выделен отдельным полем карты.")
+        limitations.append(f"Отбор по {standard}: учитывается сохранённая ссылка на нормативное правило; это не подтверждение качества выполненного шва.")
     if leg_size:
         limitations.append(f"Катет {leg_size} нельзя подтвердить: такого структурированного параметра в картах нет.")
     if goal in {"mode", "process", "root", "speed"}:
@@ -220,7 +222,8 @@ def explore_records(records, *, material, goal, thickness=None,
         limitations.append("Способ сварки не указан: технологии разных способов не объединяются в единый режим.")
 
     records = [r for r in records
-               if (not groove_type or normalize_code(r.get("groove_type")) == normalize_code(groove_type))
+               if (not groove_type or normalize_code(groove_type) in {normalize_code(r.get("groove_type")), normalize_code(r.get("groove_code"))})
+               and (not standard or (r.get("groove_standard") or "").casefold() == standard.casefold())
                and (not joint_type or normalize_code(r.get("joint_type")) == normalize_code(joint_type))]
     # Просьбы о конкретной величине требуют заполненного поля. Список
     # карт «без скорости» не является ответом на вопрос о скорости.
@@ -346,7 +349,7 @@ def explore_cards(qs, *, material_id, material, goal, thickness=None, process=No
         variants = {code, code.replace("С", "C").replace("Т", "T")}
         condition = Q()
         for variant in variants:
-            condition |= Q(groove_type__iexact=variant)
+            condition |= Q(groove_type__iexact=variant) | Q(geometry__rule__template__designation__iexact=variant)
         qs = qs.filter(condition)
     if joint_type:
         code = normalize_code(joint_type)
@@ -355,7 +358,9 @@ def explore_cards(qs, *, material_id, material, goal, thickness=None, process=No
         for variant in variants:
             condition |= Q(operation__seam__joint_type__iexact=variant)
         qs = qs.filter(condition)
-    qs = qs.distinct()
+    if standard:
+        qs = qs.filter(geometry__rule__template__standard__iexact=standard)
+    qs = qs.select_related("geometry__rule__template").distinct()
     count = qs.count()
     records = [card_record(card, material_id=material_id, target_thickness=thickness)
                for card in qs.order_by("-is_released", "pk")[:MAX_ANALYSIS_CARDS]]

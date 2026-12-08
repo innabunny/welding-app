@@ -8,14 +8,15 @@ from decimal import Decimal
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.db.models.deletion import ProtectedError
 
 from apps.equipment.models import Equipment, SpeedUnit
 from apps.materials.models import FillerMaterial, GasFlux, Material, MaterialPair
 from apps.methods.models import WeldingMethod
-from apps.technology.models import Operation, Part, SeamSpec
+from apps.technology.models import JointGeometry, JointTemplateRule, Operation, Part, SeamSpec
+from apps.technology.geometry_service import create_geometry, gas_category, legacy_card_fields
 from apps.weldingcards.models import WeldingCard, WeldPass
 
-from apps.demo.search_card_data import gost_butt_dimensions, groove_dimensions, groove_svg
 
 
 # Зарезервированные номера тестовых документов.
@@ -75,7 +76,18 @@ class Command(BaseCommand):
         parser.add_argument("--refresh", action="store_true",
                             help="Дополнить пустые поля ранее созданных QA-карт")
 
+        parser.add_argument('--clear-technology', action='store_true', help='Показать план удаления карт и деталей; наполнение не запускается')
+        parser.add_argument('--confirm-clear-technology', action='store_true', help='Выполнить план удаления')
+        parser.add_argument('--clear-linked-production', action='store_true', help='Удалить также связанные выполнения, изделия и контроль; сохранить сеансы и дуги')
+
     def handle(self, *args, count, refresh=False, groups=False, **options):
+        if (options['confirm_clear_technology'] or options['clear_linked_production']) and not options['clear_technology']:
+            raise CommandError('Для удаления требуется также --clear-technology')
+        if options['clear_technology']:
+            if refresh or groups:
+                raise CommandError('Удаление и наполнение выполняются отдельно')
+            self._clear_technology(options['confirm_clear_technology'], options['clear_linked_production'])
+            return
         if count < 1 or count > 300:
             raise CommandError("Параметр --count должен находиться в диапазоне 1–300")
 
@@ -98,6 +110,7 @@ class Command(BaseCommand):
         new_cards = 0
         old_cards = 0
         refreshed = 0
+        locked = 0
         created_ids = set()
         indices = list(range(1, count + 1))
         if groups:
@@ -125,6 +138,9 @@ class Command(BaseCommand):
                 for card in candidates:
                     if card.pk in created_ids:
                         continue
+                    if card.is_locked or card.revision != 1:
+                        locked += 1
+                        continue
                     suffix = card.operation.part.number[len(PART_PREFIX):]
                     if card.card_no != CARD_PREFIX + suffix:
                         continue
@@ -142,12 +158,47 @@ class Command(BaseCommand):
         total = WeldingCard.objects.count()
         self.stdout.write(self.style.SUCCESS(
             f"Готово: создано {new_cards} учебных карт; "
-            f"ранее существовали {old_cards}, обработано при --refresh {refreshed}; всего карт в базе {total}."
+            f"ранее существовали {old_cards}, обработано при --refresh {refreshed}, "
+            f"пропущено зафиксированных/новых редакций {locked}; всего карт в базе {total}."
         ))
         self.stdout.write(
             "Новые карты помечены QA-TK-..., детали — QA-SEARCH-... . "
             "Исходные карты и другие записи не удалялись."
         )
+
+    def _clear_technology(self, confirm, clear_linked=False):
+        from apps.welding.models import (ArcRun, Deviation, Inspection, OperationRun,
+                                         PartInstance, RouteCode, Weld, WeldDecision,
+                                         WeldPassRun, WeldingSession)
+
+        with transaction.atomic():
+            models = (WeldPass, WeldingCard, JointGeometry, Operation, SeamSpec, Part)
+            linked_models = (Inspection, RouteCode, WeldPassRun, OperationRun, Weld, PartInstance)
+            linked_sessions = WeldingSession.objects.filter(operation_run__isnull=False)
+            linked_arcs = ArcRun.objects.filter(pass_run__isnull=False)
+            for model in (*models, *linked_models):
+                self.stdout.write(f'{model.__name__}: {model.objects.count()}')
+            self.stdout.write(f'Сеансов для отвязки: {linked_sessions.count()}; дуг для отвязки: {linked_arcs.count()}')
+            if not confirm:
+                self.stdout.write('Предварительный просмотр. Для удаления добавьте --confirm-clear-technology.')
+                return
+            if not clear_linked and any(model.objects.exists() for model in linked_models):
+                raise CommandError('Есть производственные связи. Для очистки демонстрационной базы остановите Collector и добавьте --clear-linked-production. Сеансы и дуги сохранятся без привязки.')
+            try:
+                if clear_linked:
+                    from django.db.models import Q
+                    Deviation.objects.filter(Q(session__operation_run__isnull=False) | Q(pass_run__isnull=False)).delete()
+                    WeldDecision.objects.filter(Q(session__operation_run__isnull=False) | Q(run__isnull=False) | Q(weld__isnull=False)).delete()
+                    Inspection.objects.all().delete()
+                    RouteCode.objects.all().delete()
+                    linked_arcs.update(pass_run=None)
+                    linked_sessions.update(operation_run=None)
+                    PartInstance.objects.all().delete()
+                for model in models:
+                    model.objects.all().delete()
+            except ProtectedError as exc:
+                raise CommandError('Есть защищённые связи; транзакция отменена.') from exc
+            self.stdout.write(self.style.SUCCESS('Карты, геометрия, операции, швы и детали удалены. Сеансы, дуги, справочники и данные ClickHouse сохранены.'))
 
     @staticmethod
     def _scenario(index, materials, materials_by_mark, methods):
@@ -233,7 +284,7 @@ class Command(BaseCommand):
 
         # Повторный запуск не перезаписывает существующие карты.
         if WeldingCard.objects.filter(operation=operation).exists():
-            existing = WeldingCard.objects.get(operation=operation)
+            existing = WeldingCard.objects.filter(operation=operation).order_by("-revision").first()
             if existing.card_no != card_no:
                 raise CommandError(f"Операция {operation.pk} занята картой {existing.card_no}")
             return False
@@ -366,32 +417,34 @@ class Command(BaseCommand):
         for key, value in defaults.items():
             extra.setdefault(key, value)
         card.extra = extra
-        if seam.joint_type == "Стыковое" and seam.thickness_1 and seam.thickness_2 and arc:
-            if not card.groove_type:
-                # ГОСТ применяем только к поддержанным соединениям и материалам.
-                steel = all(m and m.group_id and m.group.code == "Стали и никелевые сплавы"
-                            for m in (seam.material_1, seam.material_2))
-                has_wire = bool(card.filler_id or card.filler_text or
-                                card.passes.filter(filler__isnull=False).exists() or
-                                card.passes.exclude(filler_text="").exists())
-                inert = bool(card.shield_gas_id and "аргон" in card.shield_gas.value.lower()
-                             and not any(word in card.shield_gas.value.lower()
-                                         for word in ("смесь", "co2", "со2", "углекисл", "+")))
-                gost_method = ("ИНп" if has_wire else "ИН") if method in {"tig1", "tig2", "tig3"} and inert else (
-                    "ИП" if process == "mig" and inert and has_wire else None)
-                reference = gost_butt_dimensions(seam.thickness_1, seam.thickness_2, gost_method) if steel else None
-                if reference and all(getattr(card, key) is None for key in reference[0] if key != "groove_type") and not card.groove_svg:
-                    values, origin = reference
-                    cls._fill(card, **values)
-                    card.extra = {**card.extra, "groove_reference": origin}
-                else:
-                    cls._fill(card, **groove_dimensions(seam.thickness_1, seam.thickness_2))
-            if card.groove_type in {"I", "V"}:
-                defaults = groove_dimensions(seam.thickness_1, seam.thickness_2, card.groove_type)
-                cls._fill(card, **defaults)
-                values = {key: getattr(card, key) for key in defaults}
-                if all(value is not None for value in values.values()) and not card.groove_svg:
-                    card.groove_svg = groove_svg(seam.thickness_1, seam.thickness_2, values)
+        if (not card.geometry_id and not card.groove_type and not card.groove_svg
+                and seam.joint_type == "Стыковое" and seam.thickness_1 and seam.thickness_2 and arc):
+            steel = all(m and m.group_id and m.group.code == "Стали и никелевые сплавы"
+                        for m in (seam.material_1, seam.material_2))
+            category = gas_category(card.shield_gas)
+            has_wire = bool(card.filler_id or card.passes.filter(filler__isnull=False).exists())
+            code = (("ИНп" if has_wire else "ИН") if method in {"tig1", "tig2", "tig3"} and category == "inert"
+                    else "ИП" if process == "mig" and category == "inert" and has_wire
+                    else "УП" if process == "mig" and category == "co2" and has_wire else None)
+            thickness = min(seam.thickness_1, seam.thickness_2)
+            shape = "V" if thickness >= 5 else "I"
+            rule = None
+            if steel and code and seam.thickness_1 == seam.thickness_2:
+                rules = JointTemplateRule.objects.filter(template__standard="ГОСТ 14771-76", template__revision=1,
+                    process=code, thickness_min__lte=thickness, thickness_max__gte=thickness).select_related("template")
+                rule = rules.filter(template__shape=shape).first() or rules.first()
+            if rule:
+                geometry = create_geometry(seam, "Основной", rule.template.shape, None, rule)
+            else:
+                root = float(min(D(2), thickness/2)) if shape == "V" else 0
+                angle = 30 if shape == "V" else 0
+                geometry = create_geometry(seam, "Основной", shape,
+                    {"gap": 2 if shape == "V" else .5, "root_1": root, "root_2": root,
+                     "angle_1": angle, "angle_2": angle, "reinforcement": 1.5 if shape == "V" else .5,
+                     "root_reinforcement": .5})
+            card.geometry = geometry
+            for key, value in legacy_card_fields(geometry).items():
+                setattr(card, key, value)
         card.save()
         units = list(card.equipment.speed_units.order_by("code")) if card.equipment_id else []
         unit = next((u for u in units if u.is_angular and seam.seam_diameter), None)

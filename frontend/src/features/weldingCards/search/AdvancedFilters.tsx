@@ -59,9 +59,10 @@ export function AdvancedFilters({
           })
         }
       >
-        <option value="">Выпущенные и черновики</option>
-        <option value="1">Только выпущенные</option>
+        <option value="">Действующие и черновики</option>
+        <option value="1">Только действующие</option>
         <option value="0">Только черновики</option>
+        <option value="archived">Архивные редакции</option>
       </Select>
 
       <Select

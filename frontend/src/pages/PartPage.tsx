@@ -16,6 +16,7 @@ import { Badge } from '@/shared/ui/Badge'
 import { Button, IconButton } from '@/shared/ui/Button'
 import { Card } from '@/shared/ui/Card'
 import type { Editing } from '@/shared/ui/FormModal'
+import { Modal } from '@/shared/ui/Modal'
 import { EmptyState, ErrorState, SkeletonRows } from '@/shared/ui/States'
 import { Table, Td, Th, Tr } from '@/shared/ui/Table'
 
@@ -79,7 +80,10 @@ export function PartPage() {
   const removeSeam = useDeleteSeam()
   const removeOperation = useDeleteOperation()
 
-  /** Подтверждение, удаление; причину отказа сервер объясняет сам */
+  const [deletion, setDeletion] = useState<{ question: string; execute: () => void } | null>(null)
+  const deleting = removePart.isPending || removeSeam.isPending || removeOperation.isPending
+  const closeDeletion = () => { if (!deleting) setDeletion(null) }
+
   const confirmDelete = (
     question: string,
     mutation: typeof removePart,
@@ -87,13 +91,19 @@ export function PartPage() {
     done: string,
     after?: () => void,
   ) => {
-    if (!window.confirm(question)) return
-    mutation.mutate(targetId, {
-      onSuccess: () => {
-        toast(done)
-        after?.()
-      },
-      onError: (error) => toast(errorMessage(error), 'error'),
+    setDeletion({
+      question,
+      execute: () => mutation.mutate(targetId, {
+        onSuccess: () => {
+          setDeletion(null)
+          toast(done)
+          after?.()
+        },
+        onError: (error) => {
+          setDeletion(null)
+          toast(errorMessage(error), 'error')
+        },
+      }),
     })
   }
 
@@ -243,8 +253,8 @@ export function PartPage() {
                         >
                           <FileText className="size-4" aria-hidden />
                           № {o.cardNo}
-                          <Badge tone={o.cardIsReleased ? 'green' : 'yellow'} className="ml-1">
-                            {o.cardIsReleased ? 'Выпущена' : 'Черновик'}
+                          <Badge tone={o.cardIsArchived ? 'gray' : o.cardIsReleased ? 'green' : 'yellow'} className="ml-1">
+                            {o.cardIsArchived ? 'Архивная' : o.cardIsReleased ? 'Действующая' : 'Черновик'}
                           </Badge>
                         </Link>
                       ) : (
@@ -369,6 +379,14 @@ export function PartPage() {
         </Card>
       </div>
 
+      <Modal open={deletion !== null} title="Подтверждение удаления" onClose={closeDeletion}
+        footer={<>
+          <Button variant="secondary" disabled={deleting} onClick={closeDeletion}>Отмена</Button>
+          <Button variant="secondary" className="border-danger text-danger hover:border-danger hover:bg-danger-soft"
+            disabled={deleting} onClick={() => deletion?.execute()}>{deleting ? 'Удаление…' : 'Удалить'}</Button>
+        </>}>
+        <p className="text-sm">{deletion?.question}</p>
+      </Modal>
       <PartFormModal editing={editingPart} onClose={() => setEditingPart(null)} />
       <SeamFormModal editing={editingSeam} onClose={() => setEditingSeam(null)} />
       <OperationFormModal editing={editingOperation} seams={seams} onClose={() => setEditingOperation(null)} />

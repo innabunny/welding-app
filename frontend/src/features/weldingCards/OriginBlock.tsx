@@ -90,6 +90,7 @@ function PickOperation({ partId, operationId, onPick, error }: {
 }) {
   const parts = useParts()
   const operations = useOperations(partId)
+  const available = (operations.data ?? []).filter((o) => o.partId === partId && !o.hasCard)
 
   return (
     <div className="mb-1 grid gap-x-4 sm:grid-cols-2">
@@ -117,18 +118,16 @@ function PickOperation({ partId, operationId, onPick, error }: {
             aria-describedby={describedBy}
             invalid={Boolean(error)}
             value={operationId ?? ''}
-            disabled={partId === null || operations.isPending}
+            disabled={partId === null || operations.isPending || available.length === 0}
             onChange={(e) => onPick(partId, e.target.value === '' ? null : Number(e.target.value))}
           >
             <option value="">
-              {partId === null ? 'Сначала деталь' : operations.data?.length === 0 ? 'У детали нет операций' : 'Не выбрана'}
+              {partId === null ? 'Сначала деталь' : operations.isPending ? 'Загрузка…' : operations.isError ? 'Ошибка загрузки' : available.length === 0 ? 'Нет свободных операций' : 'Не выбрана'}
             </option>
-            {operations.data?.map((o) => (
-              // на операцию — одна карта: занятые видны, но не выбираются
-              <option key={o.id} value={o.id} disabled={o.hasCard}>
+            {available.map((o) => (
+              <option key={o.id} value={o.id}>
                 оп. {o.number}
                 {o.name ? ` · ${o.name}` : ''} · шов {o.seamNumber}
-                {o.hasCard ? ' — карта уже есть' : ''}
               </option>
             ))}
           </Select>

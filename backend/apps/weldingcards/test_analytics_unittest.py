@@ -186,9 +186,10 @@ class ExploratoryAnswersTests(unittest.TestCase):
         rec = self._record()
         answer = explore_records([rec], material="ВНС-25", goal="root",
                                  groove_type="C21", standard="ОСТ 92-1021")
+        self.assertFalse(answer["found"])
+        answer = explore_records([rec], material="ВНС-25", goal="root", groove_type="C21")
         self.assertTrue(answer["found"])
         self.assertIn("не задано", str(answer["examples"]))
-        self.assertIn("проверить нельзя", " ".join(answer["limitations"]))
 
     def test_wrong_groove_never_offers_a_regime(self):
         answer = explore_records([self._record()], material="ВНС-25", goal="root",

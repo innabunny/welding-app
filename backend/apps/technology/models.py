@@ -68,6 +68,14 @@ class Operation(models.Model):
         # в пределах детали номер операции не повторяется
         unique_together = ["part", "number"]
 
+    @property
+    def active_card(self):
+        return self.cards.filter(is_released=True, is_archived=False).first()
+
+    @property
+    def display_card(self):
+        return self.active_card or self.cards.order_by("is_archived", "-revision").first()
+
     def __str__(self):
         return f"{self.part.number} · оп. {self.number}"
 
@@ -136,5 +144,64 @@ class SeamSpec(models.Model):
             models.Index(fields=["thickness_1"]),
         ]
 
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        super().clean()
+        if not self.pk or not self.geometries.filter(cards__is_released=True).exists():
+            return
+        from .geometry_service import seam_context
+        previous = SeamSpec.objects.get(pk=self.pk)
+        if self.part_id != previous.part_id or seam_context(self) != seam_context(previous):
+            raise ValidationError('Исходные условия выпущенной геометрии зафиксированы. Создайте новый шов.')
+
     def __str__(self):
         return f"{self.part.number} · шов {self.number}"
+
+class JointTemplate(models.Model):
+    standard = models.CharField(max_length=100, blank=True)
+    designation = models.CharField(max_length=40)
+    revision = models.PositiveIntegerField(default=1)
+    joint_type = models.CharField(max_length=50)
+    shape = models.CharField(max_length=20)
+    source_edition = models.CharField(max_length=100, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['standard', 'designation', 'revision'], name='joint_template_revision_unique')]
+
+    def __str__(self):
+        return f'{self.standard} {self.designation}, ред. {self.revision}'
+
+
+class JointTemplateRule(models.Model):
+    template = models.ForeignKey(JointTemplate, on_delete=models.PROTECT, related_name='rules')
+    process = models.CharField(max_length=4, choices=[(x,x) for x in ('ИН','ИНп','ИП','УП')])
+    thickness_min = models.DecimalField(max_digits=7, decimal_places=2)
+    thickness_max = models.DecimalField(max_digits=7, decimal_places=2)
+    source_table = models.PositiveSmallIntegerField()
+    parameters = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(thickness_min__gt=0, thickness_max__gte=models.F('thickness_min')), name='joint_rule_valid_thickness'),
+            models.UniqueConstraint(fields=['template','process','thickness_min','thickness_max'], name='joint_rule_range_unique'),
+        ]
+
+
+class JointGeometry(models.Model):
+    seam = models.ForeignKey(SeamSpec, on_delete=models.PROTECT, related_name='geometries')
+    variant = models.CharField(max_length=80, default='Основной')
+    revision = models.PositiveIntegerField()
+    rule = models.ForeignKey(JointTemplateRule, null=True, blank=True, on_delete=models.PROTECT)
+    shape = models.CharField(max_length=20)
+    context = models.JSONField()
+    parameters = models.JSONField()
+    section = models.JSONField()
+    svg = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['variant', '-revision']
+        constraints = [models.UniqueConstraint(fields=['seam','variant','revision'], name='joint_geometry_revision_unique')]
+
+    def __str__(self):
+        return f'{self.seam} · {self.variant}, ред. {self.revision}'

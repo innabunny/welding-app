@@ -95,7 +95,7 @@ export function CardTable({ items, sort, onSort }: {
             <Td>{c.equipmentName || <span className="text-muted">—</span>}</Td>
             <Td className="text-right font-mono">{c.passesCount}</Td>
             <Td>
-              <Badge tone={c.isReleased ? 'green' : 'yellow'}>{c.isReleased ? 'Выпущена' : 'Черновик'}</Badge>
+              <Badge tone={c.isArchived ? 'gray' : c.isReleased ? 'green' : 'yellow'}>{c.isArchived ? 'Архивная' : c.isReleased ? 'Действующая' : 'Черновик'}</Badge>
             </Td>
             <Td className="whitespace-nowrap">{c.authorName || <span className="text-muted">—</span>}</Td>
             <Td className="whitespace-nowrap">{formatDate(c.createdAt)}</Td>

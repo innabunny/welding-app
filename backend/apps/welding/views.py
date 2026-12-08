@@ -356,7 +356,7 @@ class RouteCodeViewSet(viewsets.ModelViewSet):
     """
 
     queryset = RouteCode.objects.select_related(
-        "part", "operation", "operation__seam", "operation__card", "instance"
+        "part", "operation", "operation__seam", "instance"
     )
     serializer_class = RouteCodeSerializer
 

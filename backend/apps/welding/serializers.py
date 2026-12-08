@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -214,6 +215,23 @@ class OperationRunSerializer(serializers.ModelSerializer):
             "note",
             "passes", "inspections",
         ]
+
+    @transaction.atomic
+    def create(self, validated_data):
+        operation = validated_data["operation"]
+        Operation.objects.select_for_update().get(pk=operation.pk)
+        card = WeldingCard.objects.filter(pk=validated_data["card"].pk).first()
+        if card is None or card.operation_id != operation.pk or not card.is_released or card.is_archived:
+            raise serializers.ValidationError({"card_id": "Для нового выполнения нужна действующая карта этой операции."})
+        if validated_data["weld"].seam_id != operation.seam_id:
+            raise serializers.ValidationError({"operation_id": "Операция относится к другому шву."})
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        for field in ("card", "operation", "weld"):
+            if field in validated_data and validated_data[field].pk != getattr(instance, field + "_id"):
+                raise serializers.ValidationError({field + "_id": "Привязку выполнения менять нельзя."})
+        return super().update(instance, validated_data)
 
     def get_controls_missing(self, obj) -> list:
         """Назначенный контроль, по которому заключения ещё нет.
@@ -513,10 +531,14 @@ class RouteCodeSerializer(serializers.ModelSerializer):
     seam_number = serializers.CharField(
         source="operation.seam.number", read_only=True,
     )
-    card_id = serializers.IntegerField(source="operation.card.id", read_only=True)
+    card_id = serializers.SerializerMethodField()
     serial_no = serializers.CharField(
         source="instance.serial_no", read_only=True, default="",
     )
+
+    def get_card_id(self, obj):
+        card = obj.operation.active_card
+        return card.pk if card else None
 
     class Meta:
         model = RouteCode

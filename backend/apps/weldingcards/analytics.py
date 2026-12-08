@@ -6,6 +6,7 @@
 """
 
 from collections import Counter, defaultdict
+import json
 from decimal import Decimal
 from statistics import median
 
@@ -89,6 +90,10 @@ def _signature(record):
         record.get("equipment_id"),
         record.get("joint_type") or "", record.get("seam_type") or "",
         record.get("groove_type") or "",
+        record.get("groove_code") or "",
+        record.get("groove_standard") or "",
+        json.dumps(record.get("geometry_parameters") or {}, sort_keys=True, default=str),
+        tuple((record.get(f"material_{i}_id"), _number(record.get(f"thickness_{i}"))) for i in (1, 2)) if record.get("geometry_parameters") else (),
         _number(record.get("groove_angle")),
         _number(record.get("groove_gap")),
         _number(record.get("groove_root")),
@@ -277,6 +282,7 @@ def build_analysis(records, *, material, thickness, process, match_kind, total_c
         ("groove_gap", "зазор", "мм"),
         ("groove_root", "притупление", "мм"),
         ("groove_width", "ширина шва", "мм"),
+        ("groove_toe", "заход валика на кромку", "мм"),
     ):
         if _decimal(representative.get(field)) is not None:
             groove_params.append(f"{label} {_number(representative[field])} {unit}")

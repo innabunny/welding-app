@@ -23,10 +23,12 @@ function valueOf(card: WeldingCardListItem, key: CardSortKey): SortValue[] {
         .sort((a, b) => b - a)
     case 'materials':
       return [card.material1Marka, card.material2Marka].filter(Boolean)
+    case 'cardNo':
+      return card.cardNo ? [card.cardNo, card.revision] : []
     case 'passesCount':
       return [card.passesCount]
     case 'isReleased':
-      return [card.isReleased ? 0 : 1] // Выпущена, затем Черновик
+      return [card.isArchived ? 2 : card.isReleased ? 0 : 1]
     case 'createdAt': {
       const timestamp = Date.parse(card.createdAt)
       return Number.isFinite(timestamp) ? [timestamp] : []

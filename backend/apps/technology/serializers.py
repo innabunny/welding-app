@@ -5,7 +5,9 @@
 from rest_framework import serializers
 from rest_framework.validators import UniqueTogetherValidator
 
-from .models import Operation, Part, SeamSpec
+from .models import JointTemplate, JointTemplateRule, JointGeometry, Operation, Part, SeamSpec
+from .geometry import GeometryError, SUPPORTED_SHAPES, section_svg
+from .geometry_service import create_geometry, prepare_geometry
 from apps.materials.models import Material
 
 
@@ -64,6 +66,11 @@ class SeamSpecSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"seam_diameter": "Для кольцевого шва нужен диаметр"}
             )
+        if self.instance and self.instance.geometries.filter(cards__is_released=True).exists():
+            immutable = {'part', 'joint_type', 'material_1', 'material_2', 'thickness_1', 'thickness_2',
+                         'pos_1', 'pos_2', 'mass_1', 'mass_2', 'seam_type', 'seam_diameter', 'seam_length'}
+            if any(key in attrs and attrs[key] != getattr(self.instance, key) for key in immutable):
+                raise serializers.ValidationError('Исходные условия выпущенной геометрии зафиксированы. Создайте новый шов.')
         return attrs
 
 
@@ -94,6 +101,7 @@ class OperationSerializer(serializers.ModelSerializer):
     card_id = serializers.SerializerMethodField()
     card_no = serializers.SerializerMethodField()
     card_is_released = serializers.SerializerMethodField()
+    card_is_archived = serializers.SerializerMethodField()
 
     class Meta:
         model = Operation
@@ -103,26 +111,36 @@ class OperationSerializer(serializers.ModelSerializer):
             "seam_id", "seam_number", "seam_thickness_1", "seam_thickness_2",
             "number", "name", "order",
             "required_controls",
-            "has_card", "card_id", "card_no", "card_is_released",
+            "has_card", "card_id", "card_no", "card_is_released", "card_is_archived",
         ]
         validators = [UniqueTogetherValidator(
             queryset=Operation.objects.all(), fields=["part_id", "number"],
             message="У этой детали уже есть операция с таким номером",
         )]
 
+    def _display_card(self, obj):
+        if not hasattr(obj, "_display_card"):
+            obj._display_card = obj.display_card
+        return obj._display_card
+
     def get_has_card(self, obj) -> bool:
-        # related_name="card" у OneToOneField в WeldingCard;
-        # hasattr — потому что при отсутствии связи Django бросает исключение
-        return hasattr(obj, "card")
+        return self._display_card(obj) is not None
 
     def get_card_id(self, obj) -> int | None:
-        return obj.card.id if hasattr(obj, "card") else None
+        card = self._display_card(obj)
+        return card.pk if card else None
 
     def get_card_no(self, obj) -> str:
-        return obj.card.card_no if hasattr(obj, "card") else ""
+        card = self._display_card(obj)
+        return card.card_no if card else ""
 
     def get_card_is_released(self, obj) -> bool:
-        return hasattr(obj, "card") and obj.card.is_released
+        card = self._display_card(obj)
+        return bool(card and card.is_released and not card.is_archived)
+
+    def get_card_is_archived(self, obj) -> bool:
+        card = self._display_card(obj)
+        return bool(card and card.is_archived)
 
     def validate(self, attrs):
         """Шов должен принадлежать той же детали, что и операция.
@@ -133,6 +151,9 @@ class OperationSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"seam_id": "Шов принадлежит другой детали"}
             )
+        if self.instance and self.instance.cards.filter(geometry__isnull=False, is_released=True).exists():
+            if part.pk != self.instance.part_id or seam.pk != self.instance.seam_id:
+                raise serializers.ValidationError('Операция связана с выпущенной геометрией.')
         return attrs
 
 
@@ -164,3 +185,64 @@ class PartDetailSerializer(PartSerializer):
 
     class Meta(PartSerializer.Meta):
         fields = PartSerializer.Meta.fields + ["seams", "operations"]
+
+class JointTemplateRuleSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = JointTemplateRule
+        fields = ['id', 'process', 'thickness_min', 'thickness_max', 'source_table', 'parameters']
+
+
+class JointTemplateSerializer(serializers.ModelSerializer):
+    rules = JointTemplateRuleSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = JointTemplate
+        fields = ['id', 'standard', 'designation', 'revision', 'joint_type', 'shape', 'source_edition', 'rules']
+
+
+class JointGeometrySerializer(serializers.ModelSerializer):
+    svg = serializers.SerializerMethodField()
+
+    def get_svg(self, obj):
+        return section_svg(obj.section)
+
+    seam_id = serializers.PrimaryKeyRelatedField(source='seam', queryset=SeamSpec.objects.all())
+    rule_id = serializers.PrimaryKeyRelatedField(source='rule', queryset=JointTemplateRule.objects.select_related('template'), required=False, allow_null=True)
+    variant = serializers.CharField(
+        max_length=80, required=False, allow_blank=True, default='Основной',
+        error_messages={
+            'max_length': 'Название варианта геометрии: не более {max_length} символов.',
+            'invalid': 'Название варианта геометрии должно быть строкой.',
+            'null': 'Название варианта геометрии должно быть строкой или пустым.',
+        },
+    )
+    shape = serializers.ChoiceField(choices=SUPPORTED_SHAPES, error_messages={
+        'required': 'Выберите форму кромок.',
+        'invalid_choice': 'Выберите поддерживаемую форму кромок.',
+        'null': 'Выберите форму кромок.',
+    })
+    parameters = serializers.JSONField(required=False, allow_null=True, error_messages={
+        'invalid': 'Некорректный формат размеров геометрии.',
+    })
+
+    def validate_variant(self, value):
+        return value.strip() or 'Основной'
+
+    class Meta:
+        model = JointGeometry
+        fields = ['id', 'seam_id', 'variant', 'revision', 'rule_id', 'shape', 'parameters', 'context', 'section', 'svg', 'created_at']
+        read_only_fields = ['revision', 'context', 'section', 'svg', 'created_at']
+        validators = []
+
+    def preview(self):
+        data = self.validated_data
+        try:
+            return prepare_geometry(data['seam'], data['shape'], data.get('parameters'), data.get('rule'))
+        except GeometryError as exc:
+            raise serializers.ValidationError({'parameters': str(exc)}) from exc
+
+    def create(self, data):
+        try:
+            return create_geometry(data['seam'], data.get('variant', 'Основной'), data['shape'], data.get('parameters'), data.get('rule'))
+        except GeometryError as exc:
+            raise serializers.ValidationError({'parameters': str(exc)}) from exc

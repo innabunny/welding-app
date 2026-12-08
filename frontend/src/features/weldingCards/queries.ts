@@ -1,6 +1,9 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchOperation, fetchOperations, fetchParts, fetchSeam } from '@/shared/api/technology'
 import {
+  createCardRevision,
+  fetchCardRevisions,
+  fetchCardRevisionHistory,
   fetchSimilar,
   fetchWeldingCard,
   fetchWeldingCards,
@@ -13,6 +16,7 @@ import type { SimilarParams, WeldingCardFilters, WeldingCardWrite } from '@/shar
 export const cardKeys = {
   all: ['welding-cards'] as const,
   list: (filters: WeldingCardFilters) => ['welding-cards', 'list', filters] as const,
+  revisions: (id: number) => ['welding-cards', 'revisions', id] as const,
   detail: (id: number) => ['welding-cards', 'detail', id] as const,
 }
 
@@ -36,6 +40,34 @@ export const useWeldingCard = (id: number | null) =>
     staleTime: 0,
   })
 
+export const useCardRevisions = (id: number | null) => useQuery({
+  queryKey: cardKeys.revisions(id ?? 0),
+  queryFn: () => fetchCardRevisions(id ?? 0),
+  enabled: id !== null,
+})
+
+export const useCardRevisionHistory = (id: number | null, open: boolean) => useQuery({
+  queryKey: ['welding-cards', 'revision-changes', id],
+  queryFn: () => fetchCardRevisionHistory(id ?? 0),
+  enabled: id !== null && open,
+})
+
+export function useCreateCardRevision() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: createCardRevision,
+    onSuccess: (card) => {
+      queryClient.setQueryData(cardKeys.detail(card.id), card)
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: cardKeys.all }),
+        queryClient.invalidateQueries({ queryKey: ['operations'] }),
+        queryClient.invalidateQueries({ queryKey: ['joint-geometries'] }),
+        queryClient.invalidateQueries({ queryKey: ['parts'] }),
+      ])
+    },
+  })
+}
+
 export function useSaveWeldingCard() {
   const queryClient = useQueryClient()
   return useMutation({
@@ -44,8 +76,8 @@ export function useSaveWeldingCard() {
       queryClient.setQueryData(cardKeys.detail(card.id), card)
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: cardKeys.all }),
-        // у операции поменялся hasCard
         queryClient.invalidateQueries({ queryKey: ['operations'] }),
+        queryClient.invalidateQueries({ queryKey: ['parts'] }),
       ])
     },
   })

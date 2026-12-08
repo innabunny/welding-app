@@ -1,27 +1,3 @@
-# ТЕХКАРТЫ, ПРОХОДЫ
-
-# Техкарта — документ ОДНОЙ операции. Описывает РЕЖИМ: способ,
-# оборудование, сварочные материалы, разделку, проходы.
-#
-# Что карта больше НЕ хранит и куда это уехало:
-#
-#   detail_no, detail, oper, seam   → связь operation (technology.Operation)
-#                                     деталь, номер операции и шов достаются
-#                                     по цепочке, дублировать текстом незачем
-#
-#   material_1/2, thickness_1/2     → technology.SeamSpec
-#   pos_1/2, mass_1/2               свойства стыка, а не режима: карта может
-#   seam_type, seam_diameter,       применяться только к своему шву, и он
-#   seam_length                     сам знает, из чего и какой толщины
-#
-#   size_before, size_after,        → welding.OperationRun
-#   measured_at                     это ЗАМЕР конкретного изделия. Карта —
-#                                   шаблон на серию, усадка у каждого
-#                                   экземпляра своя
-#
-# Цепочка поиска карты порталом:
-#   деталь + номер операции → Operation → card → seam → материалы, толщина
-
 from django.db import models
 
 
@@ -33,11 +9,10 @@ class WeldingCard(models.Model):
         PULSE = "импульсный", "Импульсный"
 
     # ---------- к чему относится ----------
-    # OneToOne: одна операция — одна карта. Вторую база не пустит
-    operation = models.OneToOneField(
+    operation = models.ForeignKey(
         "technology.Operation",
         on_delete=models.PROTECT,
-        related_name="card",
+        related_name="cards",
         verbose_name="Операция",
     )
     card_no = models.CharField("№ карты", max_length=50)
@@ -141,6 +116,11 @@ class WeldingCard(models.Model):
     # ---------- условия ----------
     heat_treatment = models.CharField("Термообработка", max_length=200, blank=True)
 
+    geometry = models.ForeignKey(
+        "technology.JointGeometry", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="cards", verbose_name="Геометрия соединения",
+    )
+
     # ---------- разделка ----------
     groove_type = models.CharField("Тип разделки", max_length=20, blank=True)
     groove_angle = models.DecimalField(
@@ -174,6 +154,7 @@ class WeldingCard(models.Model):
         help_text="Черновик правится свободно; выпущенная карта — документ, "
                   "по ней уже варят",
     )
+    is_archived = models.BooleanField("В архиве", default=False)
     author = models.ForeignKey(
         "accounts.User",
         on_delete=models.SET_NULL,
@@ -189,11 +170,28 @@ class WeldingCard(models.Model):
         verbose_name = "Технологическая карта"
         verbose_name_plural = "Технологические карты"
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["operation", "revision"], name="wc_operation_revision_uniq"),
+            models.UniqueConstraint(fields=["operation"], condition=models.Q(is_released=True, is_archived=False), name="wc_one_active_per_operation"),
+            models.UniqueConstraint(fields=["operation"], condition=models.Q(is_released=False, is_archived=False), name="wc_one_draft_per_operation"),
+        ]
         indexes = [
             models.Index(fields=["method"]),
             models.Index(fields=["equipment"]),
             models.Index(fields=["is_released"]),
         ]
+
+    @property
+    def is_locked(self):
+        return self.is_released or self.is_archived
+
+    @classmethod
+    def search_candidates(cls):
+        # Черновик не должен удваивать статистику действующей редакции.
+        active = cls.objects.filter(operation_id=models.OuterRef("operation_id"), is_released=True, is_archived=False)
+        return cls.objects.filter(is_archived=False).alias(has_active=models.Exists(active)).filter(
+            models.Q(is_released=True) | models.Q(has_active=False)
+        )
 
     def save(self, *args, **kwargs):
         # снимки подписей: документ не должен меняться вслед за справочником
@@ -237,7 +235,7 @@ class WeldingCard(models.Model):
         return f'{base}{"п" if self.filler_id else "б"}'
 
     def __str__(self):
-        return f"Карта №{self.card_no} · {self.operation}"
+        return f"Карта №{self.card_no}, ред. {self.revision} · {self.operation}"
 
 
 class WeldPass(models.Model):

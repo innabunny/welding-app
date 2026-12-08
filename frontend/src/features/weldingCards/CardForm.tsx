@@ -1,6 +1,6 @@
 import { AlertTriangle, Lock, Plus, Printer } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useBlocker, useNavigate } from 'react-router'
 import { useEquipmentList, useSpeedUnits, useWeldingMethods } from '@/features/equipment/queries'
 import { useFillerMaterials, useGasFlux } from '@/features/materials/queries'
 import { errorMessage } from '@/shared/api/errors'
@@ -9,8 +9,8 @@ import type { WeldingCard, WeldingCardWrite, WeldPass } from '@/shared/types/wel
 import { Badge } from '@/shared/ui/Badge'
 import { Button } from '@/shared/ui/Button'
 import { Card } from '@/shared/ui/Card'
-import { DecimalInput } from '@/shared/ui/DecimalInput'
-import { Checkbox, Input, Select } from '@/shared/ui/Form'
+import { Input, Select } from '@/shared/ui/Form'
+import { Modal } from '@/shared/ui/Modal'
 import { emptyCard, emptyPass, prune, saveErrors, stableJson, toWrite } from './draft'
 import { isMethodCode, modeOf, rangeProps } from './fields'
 import { FieldInput, type Lookups } from './FieldInput'
@@ -18,10 +18,10 @@ import { FieldBox } from './FormBits'
 import { rangeError } from './format'
 import { OriginBlock } from './OriginBlock'
 import { PassCard } from './PassCard'
-import { useOperation, useOperations, useSaveWeldingCard, useSeam } from './queries'
+import { useCardRevisions, useCreateCardRevision, useOperation, useOperations, useSaveWeldingCard, useSeam } from './queries'
+import { RevisionHistory } from './RevisionHistory'
 import { SimilarPanel } from './SimilarPanel'
 import { GrooveEditor } from './groove/GrooveEditor'
-import { grooveParams, grooveSvg } from './groove/grooveSvg'
 
 interface Props {
   /** Сохранённая карта; undefined — новая */
@@ -35,9 +35,16 @@ export function CardForm({ card, preset }: Props) {
   const [draft, setDraft] = useState<WeldingCardWrite>(() =>
     card ? toWrite(card) : { ...emptyCard, operationId: preset?.operationId ?? null },
   )
+  const [baseline, setBaseline] = useState(() => stableJson(draft))
+  const allowNavigation = useRef(false)
+  const [releaseBody, setReleaseBody] = useState<WeldingCardWrite | null>(null)
   const [partId, setPartId] = useState<number | null>(preset?.partId ?? null)
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({})
   const save = useSaveWeldingCard()
+  const revision = useCreateCardRevision()
+  const history = useCardRevisions(card?.id ?? null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const existingDraft = history.data?.find((item) => !item.isReleased && !item.isArchived)
 
   const methods = useWeldingMethods()
   const equipmentList = useEquipmentList({ method: draft.methodId || undefined })
@@ -50,6 +57,15 @@ export function CardForm({ card, preset }: Props) {
   const savedOperation = useOperation(card ? card.operationId : null)
   const operation = card ? savedOperation.data : operations.data?.find((o) => o.id === draft.operationId)
   const seam = useSeam(operation?.seamId).data
+  useEffect(() => {
+    if (card || partId === null || !operations.data) return
+    const available = operations.data.filter((o) => o.partId === partId && !o.hasCard)
+    if (available.some((o) => o.id === draft.operationId)) return
+    const next = available.length === 1 ? available[0]?.id ?? null : null
+    if (next !== draft.operationId) {
+      setDraft((prev) => ({ ...prev, operationId: next, geometryId: null, geometryInput: null }))
+    }
+  }, [card, partId, operations.data, draft.operationId])
 
   const method = isMethodCode(draft.methodId) ? draft.methodId : null
   const mode = modeOf(draft.weldingMode)
@@ -58,9 +74,6 @@ export function CardForm({ card, preset }: Props) {
   const equipmentUnits = (speedUnits.data ?? []).filter((u) => equipment?.speedUnits.includes(u.id))
   const pulseAllowed = equipment?.hasPulse === true
   const seamDiameter = seam?.seamDiameter ?? card?.seamDiameter ?? null
-  const toMm = (v: string | null | undefined) => (v === null || v === undefined ? null : Number(v))
-  const s1 = toMm(seam?.thickness1 ?? card?.seamThickness1)
-  const s2 = toMm(seam?.thickness2 ?? card?.seamThickness2)
 
   const lookups: Lookups = {
     tungsten: (fillers.data ?? []).filter((f) => f.kind === 'вольфрам'),
@@ -69,9 +82,12 @@ export function CardForm({ card, preset }: Props) {
     fluxes: (gasFlux.data ?? []).filter((g) => g.kind === 'flux'),
   }
 
-  // выпущенная карта — документ: правится только после снятия отметки
-  const locked = card?.isReleased === true && draft.isReleased
-  const dirty = card ? stableJson(toWrite(card)) !== stableJson(draft) : true
+  const locked = Boolean(card?.isReleased || card?.isArchived)
+  const dirty = stableJson(draft) !== baseline || (!card && partId !== (preset?.partId ?? null))
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    !allowNavigation.current && !locked && (dirty || save.isPending) &&
+    (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search),
+  )
   const server = saveErrors(save.error)
   const errors = { ...server.card, ...localErrors }
 
@@ -103,8 +119,26 @@ export function CardForm({ card, preset }: Props) {
     update({ equipmentId: id, ...(mode === 'pulse' && !next?.hasPulse ? { weldingMode: 'непрерывный' as const } : {}) })
   }
 
+  const persist = (body: WeldingCardWrite) => {
+    setReleaseBody(null)
+    save.mutate({ id: card?.id ?? null, body }, {
+      onSuccess: (saved) => {
+        const next = toWrite(saved)
+        setDraft(next)
+        setBaseline(stableJson(next))
+        if (!card) {
+          allowNavigation.current = true
+          navigate(`/cards/${saved.id}`, { replace: true })
+        }
+      },
+    })
+  }
+
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (locked || save.isPending || releaseBody !== null) return
+    const submitter = (e.nativeEvent as SubmitEvent).submitter
+    const release = submitter instanceof HTMLButtonElement && submitter.value === 'release'
     const found: Record<string, string> = {}
     if (!draft.cardNo.trim()) found.cardNo = 'Укажите номер карты'
     if (draft.operationId === null) found.operationId = 'Выберите операцию'
@@ -127,26 +161,14 @@ export function CardForm({ card, preset }: Props) {
     setLocalErrors(found)
     if (Object.keys(found).length > 0 || !method) return
 
-    save.mutate(
-      {
-        id: card?.id ?? null,
-        body: {
-          ...prune(draft, method, mode),
-          cardNo: draft.cardNo.trim(),
-          // эскиз — из текущих размеров и толщин шва; без типа разделки его нет
-          grooveSvg: (() => {
-            const params = grooveParams(draft, s1, s2, draft.passes.length)
-            return params ? grooveSvg(params) : ''
-          })(),
-        },
-      },
-      {
-        onSuccess: (saved) => {
-          if (!card) navigate(`/cards/${saved.id}`, { replace: true })
-          else setDraft(toWrite(saved))
-        },
-      },
-    )
+    const body: WeldingCardWrite = {
+      ...prune(draft, method, mode),
+      cardNo: draft.cardNo.trim(),
+      isReleased: release,
+
+    }
+    if (release) setReleaseBody(body)
+    else persist(body)
   }
 
   const cardSections = method
@@ -160,74 +182,118 @@ export function CardForm({ card, preset }: Props) {
 
   return (
     <form onSubmit={submit} noValidate className="grid gap-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="sticky top-[calc(64px_+_env(safe-area-inset-top,0px))] z-[9] flex flex-wrap items-center justify-between gap-3 rounded-box border border-border bg-surface px-4 py-3 shadow-card">
         <div>
           <h1 className="mb-1 flex flex-wrap items-center gap-3 text-xl font-heading tracking-heading sm:text-2xl">
             {card ? `Карта № ${card.cardNo}` : 'Новая карта'}
             {card && (
-              <Badge tone={card.isReleased ? 'green' : 'yellow'}>{card.isReleased ? 'Выпущена' : 'Черновик'}</Badge>
+              <Badge tone={card.isArchived ? 'gray' : card.isReleased ? 'green' : 'yellow'}>{card.isArchived ? 'Архивная' : card.isReleased ? 'Действующая' : 'Черновик'}</Badge>
             )}
           </h1>
           <p className="text-nav text-muted">
             {card
-              ? `${card.designation || card.methodName}${card.authorName ? ` · ${card.authorName}` : ''}`
+              ? `Ред. ${card.revision} · ${card.designation || card.methodName}${card.authorName ? ` · ${card.authorName}` : ''}`
               : 'Режим сварки одной операции'}
           </p>
+          {!locked && dirty && <p className="mt-1 text-xs text-warning">Есть несохранённые изменения</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {card && (
             <Button
               variant="secondary"
               icon={<Printer />}
+              disabled={save.isPending}
               onClick={() => navigate(`/cards/${card.id}/sheet`)}
               title={dirty ? 'В бланке — последняя сохранённая версия' : undefined}
             >
               Бланк{dirty ? ' (сохранённый)' : ''}
             </Button>
           )}
-          <Button variant="secondary" onClick={() => navigate('/cards')}>
-            К списку
+          <Button variant="secondary" disabled={save.isPending} onClick={() => navigate(!card && preset ? `/parts/${preset.partId}` : '/cards')}>
+            {locked ? 'К списку' : 'Отмена'}
           </Button>
-          <Button type="submit" disabled={save.isPending || (card !== undefined && !dirty)}>
-            {save.isPending ? 'Сохраняем…' : 'Сохранить'}
-          </Button>
+          {card && (
+            <Button variant="secondary" disabled={save.isPending} onClick={() => setHistoryOpen(true)}>
+              История редакций
+            </Button>
+          )}
+          {card && card.isReleased && !card.isArchived && existingDraft && (
+            <Button onClick={() => navigate(`/cards/${existingDraft.id}`)}>Открыть черновик</Button>
+          )}
+          {card && card.isReleased && !card.isArchived && !existingDraft && history.data?.[0]?.id === card.id && (
+            <Button disabled={revision.isPending} onClick={() => revision.mutate(card.id, {
+              onSuccess: (next) => navigate(`/cards/${next.id}`),
+            })}>
+              {revision.isPending ? 'Создаём…' : 'Создать новую редакцию'}
+            </Button>
+          )}
+          {!locked && (
+            <>
+              <Button variant="secondary" type="submit" disabled={save.isPending || (card !== undefined && !dirty)}>
+                {save.isPending ? 'Сохраняем…' : 'Сохранить'}
+              </Button>
+              <Button type="submit" value="release" disabled={save.isPending}>Выпустить</Button>
+            </>
+          )}
         </div>
+        {(save.isError || revision.isError || Object.keys(errors).length > 0) && (
+          <p role="alert" className="w-full rounded-control bg-danger-soft px-3 py-2 text-sm text-danger">
+            {save.isError ? errorMessage(save.error) : revision.isError ? errorMessage(revision.error) : Object.values(errors).join(' · ')}
+          </p>
+        )}
       </div>
 
-      {(save.isError || errors.passes) && (
-        <p role="alert" className="rounded-control bg-danger-soft px-3 py-2 text-sm text-danger">
-          {save.isError ? errorMessage(save.error) : errors.passes}
-          {save.isError && errors.passes && ` ${errors.passes}`}
-        </p>
-      )}
+      {card && <RevisionHistory id={card.id} open={historyOpen} onClose={() => setHistoryOpen(false)}
+        onSelect={(id) => { setHistoryOpen(false); navigate(`/cards/${id}`) }} />}
 
-      {card?.isReleased && (
+      <Modal open={releaseBody !== null} title="Выпуск технологической карты" onClose={() => setReleaseBody(null)}
+        footer={<>
+          <Button variant="secondary" onClick={() => setReleaseBody(null)}>Отмена</Button>
+          <Button disabled={save.isPending} onClick={() => { if (releaseBody) persist(releaseBody) }}>Выпустить</Button>
+        </>}>
+        <p className="font-semibold">Карта № {releaseBody?.cardNo} · ред. {draft.revision}</p>
+        <p className="mt-3 text-sm">{dirty || !card ? 'Текущие параметры будут сохранены и выпущены.' : 'Сохранённая редакция будет выпущена.'} После выпуска редактирование станет недоступно.</p>
+        {card && card.revision > 1 && <p className="mt-2 text-sm text-muted">Предыдущая действующая редакция будет архивирована.</p>}
+      </Modal>
+
+      <Modal open={blocker.state === 'blocked'} title="Несохранённые изменения"
+        onClose={() => { if (blocker.state === 'blocked') blocker.reset() }}
+        footer={<>
+          <Button variant="secondary" onClick={() => { if (blocker.state === 'blocked') blocker.reset() }}>Продолжить редактирование</Button>
+          <Button disabled={save.isPending} onClick={() => { if (blocker.state === 'blocked') blocker.proceed() }}>Выйти без сохранения</Button>
+        </>}>
+        <p className="text-sm">{save.isPending ? 'Дождитесь завершения сохранения.' : 'Изменения, сделанные после последнего сохранения, будут потеряны.'}</p>
+      </Modal>
+
+      {locked && (
         <div className="flex flex-wrap items-center gap-3 rounded-control bg-primary-soft px-4 py-3 text-sm text-primary">
           <Lock className="size-4 shrink-0" aria-hidden />
           <span className="flex-1">
-            Карта выпущена — по ней уже варят. Чтобы править, снимите отметку «Выпущена» и сохраните как черновик.
+            Редакция зафиксирована. Для изменений создайте новую редакцию.
           </span>
         </div>
       )}
 
-      <OriginBlock
-        card={card}
-        method={method}
-        operation={operation}
-        seam={seam}
-        partId={partId}
-        operationId={draft.operationId}
-        onPick={(nextPart, nextOperation) => {
-          setPartId(nextPart)
-          update({ operationId: nextOperation })
-        }}
-        operationError={errors.operationId}
-      />
+      <fieldset disabled={save.isPending} className="contents">
+        <OriginBlock
+          card={card}
+          method={method}
+          operation={operation}
+          seam={seam}
+          partId={partId}
+          operationId={draft.operationId}
+          onPick={(nextPart, nextOperation) => {
+            setPartId(nextPart)
+            update({ operationId: nextOperation, geometryId: null, geometryInput: null })
+          }}
+          operationError={errors.operationId}
+        />
+      </fieldset>
 
       <Card className="p-5">
         <h2 className="mb-3 text-lg font-heading">Основное</h2>
         <div className="grid gap-x-4 sm:grid-cols-2 lg:grid-cols-4">
-          <fieldset disabled={locked} className="contents">
+          <fieldset disabled={locked || save.isPending} className="contents">
             <FieldBox label="№ карты" required error={errors.cardNo}>
               {(id, describedBy) => (
                 <Input
@@ -235,24 +301,15 @@ export function CardForm({ card, preset }: Props) {
                   aria-describedby={describedBy}
                   invalid={Boolean(errors.cardNo)}
                   maxLength={50}
+                  readOnly={Boolean(card && card.revision > 1)}
                   value={draft.cardNo}
                   className="font-mono"
                   onChange={(e) => update({ cardNo: e.target.value })}
                 />
               )}
             </FieldBox>
-            <FieldBox label="Редакция" error={errors.revision}>
-              {(id, describedBy) => (
-                <DecimalInput
-                  id={id}
-                  aria-describedby={describedBy}
-                  invalid={Boolean(errors.revision)}
-                  digits={4}
-                  places={0}
-                  value={String(draft.revision)}
-                  onChange={(v) => update({ revision: v === null ? 1 : Math.max(1, Number(v)) })}
-                />
-              )}
+            <FieldBox label="Редакция">
+              {(id) => <Input id={id} value={String(draft.revision)} readOnly className="font-mono" />}
             </FieldBox>
             <FieldBox label="Способ сварки" required error={errors.methodId}>
               {(id, describedBy) => (
@@ -303,12 +360,6 @@ export function CardForm({ card, preset }: Props) {
             </FieldBox>
           </fieldset>
         </div>
-        <Checkbox
-          label="Выпущена"
-          description="Черновик правится свободно; выпущенная карта — документ, по ней варят"
-          checked={draft.isReleased}
-          onChange={(e) => update({ isReleased: e.target.checked })}
-        />
       </Card>
 
       {draft.methodId && !method && (
@@ -319,7 +370,7 @@ export function CardForm({ card, preset }: Props) {
       )}
 
       {method && (
-        <fieldset disabled={locked} className="grid min-w-0 gap-5">
+        <fieldset disabled={locked || save.isPending} className="grid min-w-0 gap-5">
           {cardSections.map(({ section, fields }) => (
             <Card key={section} className="p-5">
               <h2 className="mb-3 text-lg font-heading">{sectionTitle(section)}</h2>
@@ -342,7 +393,7 @@ export function CardForm({ card, preset }: Props) {
           <Card className="p-5">
             <h2 className="mb-1 text-lg font-heading">Разделка кромок</h2>
             <p className="mb-4 text-xs text-muted">Выберите тип и размеры — эскиз сечения нарисуется сам.</p>
-            <GrooveEditor draft={draft} update={update} s1={s1} s2={s2} passes={draft.passes.length} errors={errors} />
+            <GrooveEditor draft={draft} update={update} seam={seam} saved={card?.geometry ?? null} process={methodInfo?.process ?? ""} disabled={locked || save.isPending} errors={errors} />
           </Card>
 
           <Card className="grid gap-4 p-5">

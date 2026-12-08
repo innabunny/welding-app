@@ -1,6 +1,8 @@
 import re
+from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 
+from django.db import transaction
 from django.db.models import Avg, Count, Max, Min, Q
 from rest_framework import permissions, status, viewsets
 from rest_framework.exceptions import ValidationError
@@ -8,12 +10,14 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from apps.accounts.permissions import IsTechnologyEditor
+from apps.equipment.models import EquipmentParameter
 from apps.methods.models import WeldingMethod
+from apps.technology.models import Operation
 from apps.technology.search import (
     material_ids_containing, resolve_material_mark, split_query, suggest_material_marks,
 )
 from .models import WeldingCard, WeldPass
-from .serializers import WeldingCardListSerializer, WeldingCardSerializer
+from .serializers import WeldingCardListSerializer, WeldingCardSerializer, revision_changes
 
 # ниже этого числа карт выборка считается непредставительной
 # и расширяется со способа на весь процесс
@@ -107,6 +111,7 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
     # иначе на каждую строку списка пойдёт по пять запросов
     queryset = WeldingCard.objects.select_related(
         "operation",
+        "geometry__rule__template",
         "operation__part",
         "operation__seam",
         "operation__seam__material_1",
@@ -130,7 +135,11 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
         Для материала+толщины используем один и тот же лист соединения.
         """
         queryset = super().get_queryset()
+        if self.action != "list":
+            return queryset
         params = self.request.query_params
+        if params.get("released") != "archived":
+            queryset = queryset.filter(is_archived=False)
 
         # 1. Разбираем свободный поиск. Распознанный материал/толщину
         # фильтруем строго; все остальные слова ищем как обычный текст.
@@ -226,11 +235,69 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
 
         released = params.get("released", "")
         if released:
+            if released == "archived":
+                return queryset.filter(is_archived=True)
             if released not in ("0", "1"):
-                raise ValidationError({"released": "Ожидается 0 (черновик) или 1 (выпущена)."})
+                raise ValidationError({"released": "Ожидается 0, 1 или archived."})
             queryset = queryset.filter(is_released=(released == "1"))
 
         return queryset
+
+    @action(detail=True, methods=["get"])
+    def revisions(self, request, pk=None):
+        card = self.get_object()
+        cards = self.queryset.filter(operation_id=card.operation_id).order_by("-revision")
+        return Response(WeldingCardListSerializer(cards, many=True).data)
+
+    @action(detail=True, methods=["get"], url_path="revision-changes")
+    def revision_history(self, request, pk=None):
+        card = self.get_object()
+        cards = list(self.queryset.filter(operation_id=card.operation_id).select_related(
+            "tungsten", "filler", "shield_gas", "backing_gas", "plasma_gas", "flux",
+        ).prefetch_related("passes__filler").order_by("revision"))
+        labels = {p.code: str(p) for p in EquipmentParameter.objects.all()}
+        result = []
+        previous = None
+        for item, data in zip(cards, WeldingCardListSerializer(cards, many=True).data):
+            result.append({**data, "previous_revision": previous.revision if previous else None,
+                           "changes": revision_changes(previous, item, labels)})
+            previous = item
+        return Response(result[::-1])
+
+    @action(detail=True, methods=["post"], url_path="new-revision")
+    @transaction.atomic
+    def new_revision(self, request, pk=None):
+        source = self.get_object()
+        Operation.objects.select_for_update().get(pk=source.operation_id)
+        cards = WeldingCard.objects.filter(operation_id=source.operation_id)
+        source = cards.get(pk=source.pk)
+        if not source.is_locked:
+            raise ValidationError("Сначала выпустите текущий черновик.")
+        draft = cards.filter(is_released=False, is_archived=False).first()
+        if draft:
+            raise ValidationError("Черновик новой редакции уже существует. Откройте его в истории редакций.")
+        latest = cards.order_by("-revision").first()
+        if latest.pk != source.pk:
+            raise ValidationError("Создавайте редакцию из последней версии карты.")
+        if latest.revision >= 32767:
+            raise ValidationError("Достигнут предел номера редакции.")
+        values = {f.attname: deepcopy(getattr(source, f.attname)) for f in WeldingCard._meta.concrete_fields
+                  if not f.primary_key and f.name not in {"created_at", "updated_at", "revision", "is_released", "is_archived", "author", "author_name"}}
+        draft = WeldingCard.objects.create(**values, revision=latest.revision + 1, author=request.user)
+        WeldPass.objects.bulk_create([
+            WeldPass(card=draft, **{f.attname: deepcopy(getattr(p, f.attname)) for f in WeldPass._meta.concrete_fields
+                                  if not f.primary_key and f.name != "card"})
+            for p in source.passes.all()
+        ])
+        return Response(WeldingCardSerializer(draft, context=self.get_serializer_context()).data, status=status.HTTP_201_CREATED)
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        Operation.objects.select_for_update().get(pk=instance.operation_id)
+        instance = WeldingCard.objects.get(pk=instance.pk)
+        if instance.is_locked or instance.runs.exists() or instance.passes.filter(runs__isnull=False).exists():
+            raise ValidationError("Удалить можно только неиспользованный черновик.")
+        instance.delete()
 
     @action(detail=False, methods=["get"], url_path="material-suggestions")
     def material_suggestions(self, request):
@@ -282,7 +349,7 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
             material_id=material_id, lo=thickness, hi=thickness,
         )
         qs = (
-            WeldingCard.objects.select_related("method", "equipment")
+            WeldingCard.search_candidates().select_related("method", "equipment")
             .prefetch_related("passes")
             .filter(method__process=process)
             .filter(matching_position)
@@ -370,8 +437,8 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
                 "facts": [], "statistics": [], "total_count": 0,
             })
         material_id, canonical = resolved
-        qs = (WeldingCard.objects.select_related(
-            "method", "equipment", "operation__part", "operation__seam",
+        qs = (WeldingCard.search_candidates().select_related(
+            "method", "equipment", "operation__part", "operation__seam", "geometry__rule__template",
             "operation__seam__material_1", "operation__seam__material_2",
             "filler", "tungsten", "shield_gas", "backing_gas",
             "plasma_gas", "flux",
@@ -442,8 +509,8 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
                 "findings": [], "examples": [], "limitations": [], "sources_count": 0,
             })
         material_id, canonical = resolved
-        qs = (WeldingCard.objects.select_related(
-            "method", "equipment", "operation__part", "operation__seam",
+        qs = (WeldingCard.search_candidates().select_related(
+            "method", "equipment", "operation__part", "operation__seam", "geometry__rule__template",
             "operation__seam__material_1", "operation__seam__material_2",
             "filler", "tungsten", "shield_gas", "backing_gas", "plasma_gas", "flux",
         ).prefetch_related("passes", "passes__filler")
@@ -481,7 +548,7 @@ class WeldingCardViewSet(viewsets.ModelViewSet):
         thickness = _dec(request.query_params.get("thickness"))
         tolerance = _dec(request.query_params.get("tolerance")) or Decimal("2")
 
-        base = WeldingCard.objects.select_related(
+        base = WeldingCard.search_candidates().select_related(
             "operation__part", "operation__seam", "method"
         )
 

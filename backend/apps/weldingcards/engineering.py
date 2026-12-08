@@ -57,7 +57,8 @@ def card_record(card, *, material_id, target_thickness=None):
         "groove_angle": card.groove_angle,
         "groove_gap": card.groove_gap,
         "groove_root": card.groove_root,
-        "groove_width": card.groove_width,
+        "groove_width": None,
+        "groove_toe": card.groove_width,
         "groove_cap": getattr(card, "groove_cap", None),
         "groove_root_cap": getattr(card, "groove_root_cap", None),
         "plasma_nozzle_d": getattr(card, "plasma_nozzle_d", None),
@@ -73,6 +74,16 @@ def card_record(card, *, material_id, target_thickness=None):
         "heat_treatment": card.heat_treatment,
         "passes": [],
     }
+    geometry = getattr(card, 'geometry', None)
+    if geometry:
+        params = geometry.parameters
+        reference = geometry.context.get('normative', {})
+        data.update(groove_type=geometry.shape, groove_code=reference.get('designation'),
+                    groove_standard=reference.get('standard'), geometry_parameters=params,
+                    groove_angle=params['angle_1']+params['angle_2'], groove_gap=params['gap'],
+                    groove_root=params['root_1'] if params['root_1']==params['root_2'] else None,
+                    groove_width=params['weld_width'], groove_cap=params['reinforcement'],
+                    groove_root_cap=params['root_reinforcement'], groove_toe=None)
     fields = (
         "current_min", "current_max", "voltage_min", "voltage_max",
         "speed_min", "speed_max", "wire_speed_min", "wire_speed_max",

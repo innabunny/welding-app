@@ -1,10 +1,16 @@
+import json
+from decimal import Decimal
+
 from rest_framework import serializers
-from rest_framework.validators import UniqueValidator
+from django.db import transaction
 
 from apps.equipment.models import Equipment, SpeedUnit
 from apps.materials.models import FillerMaterial, GasFlux
 from apps.methods.models import WeldingMethod
-from apps.technology.models import Operation
+from apps.technology.models import Operation, JointGeometry, SeamSpec
+from apps.technology.serializers import JointGeometrySerializer
+from apps.technology.geometry import section_svg
+from apps.technology.geometry_service import gas_category, legacy_card_fields, seam_context
 
 from .models import WeldingCard, WeldPass
 
@@ -81,14 +87,8 @@ class WeldingCardSerializer(serializers.ModelSerializer):
 
     passes = WeldPassSerializer(many=True, required=False)
 
-    # поле объявлено вручную, поэтому проверку OneToOne DRF сам не добавит:
-    # без неё вторая карта на операцию падает в базе с 500
     operation_id = serializers.PrimaryKeyRelatedField(
         source="operation", queryset=Operation.objects.all(),
-        validators=[UniqueValidator(
-            queryset=WeldingCard.objects.all(),
-            message="На эту операцию карта уже есть",
-        )],
     )
     # всё, что ниже, приходит по цепочке и на фронт уходит только для показа
     operation_number = serializers.CharField(
@@ -166,6 +166,17 @@ class WeldingCardSerializer(serializers.ModelSerializer):
         required=False, allow_null=True,
     )
 
+    geometry_id = serializers.PrimaryKeyRelatedField(
+        source="geometry", queryset=JointGeometry.objects.all(), required=False, allow_null=True,
+    )
+    geometry = JointGeometrySerializer(read_only=True)
+    groove_svg = serializers.SerializerMethodField()
+
+    def get_groove_svg(self, obj):
+        return section_svg(obj.geometry.section) if obj.geometry_id else obj.groove_svg
+
+    geometry_input = serializers.DictField(write_only=True, required=False, allow_null=True)
+
     designation = serializers.ReadOnlyField()
 
     class Meta:
@@ -191,16 +202,20 @@ class WeldingCardSerializer(serializers.ModelSerializer):
             "flux_id", "flux_text",
             "plasma_nozzle_d",
             # условия и разделка
-            "heat_treatment",
+            "heat_treatment", "geometry_id", "geometry", "geometry_input",
             "groove_type", "groove_angle", "groove_gap", "groove_root",
             "groove_cap", "groove_root_cap", "groove_width", "groove_svg",
             "extra",
             "passes",
             # служебное
-            "is_released",
+            "is_released", "is_archived",
             "author_name", "created_at", "updated_at",
         ]
+        validators = []
         read_only_fields = [
+            "revision", "is_archived",
+            "groove_type", "groove_angle", "groove_gap", "groove_root",
+            "groove_cap", "groove_root_cap", "groove_width", "groove_svg",
             "tungsten_text", "filler_text", "shield_gas_text",
             "backing_gas_text", "plasma_gas_text", "flux_text",
             "author_name", "created_at", "updated_at",
@@ -208,44 +223,109 @@ class WeldingCardSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         """Импульсный режим — только на установке, которая его умеет."""
-        equipment = attrs.get("equipment") or getattr(self.instance, "equipment", None)
-        mode = attrs.get("welding_mode") or getattr(self.instance, "welding_mode", "")
+        equipment = attrs.get("equipment", getattr(self.instance, "equipment", None))
+        mode = attrs.get("welding_mode", getattr(self.instance, "welding_mode", ""))
         if mode == "импульсный" and equipment and not equipment.has_pulse:
             raise serializers.ValidationError(
                 {"welding_mode": f"У установки «{equipment.name}» нет импульсного режима"}
             )
+        numbers = [p.get("no") for p in attrs.get("passes", [])]
+        if len(numbers) != len(set(numbers)) or any(n is None or n < 1 for n in numbers):
+            raise serializers.ValidationError({"passes": "Номера проходов должны быть положительными и уникальными."})
+        if attrs.get("is_released"):
+            if "passes" in attrs:
+                has_passes = bool(numbers)
+            else:
+                has_passes = bool(self.instance and self.instance.passes.exists())
+            if not has_passes:
+                raise serializers.ValidationError({"passes": "Для выпуска карты нужен хотя бы один проход."})
         return attrs
 
+    @staticmethod
+    def _bind_geometry(data, operation, instance=None):
+        seam = SeamSpec.objects.select_for_update().get(pk=operation.seam_id)
+        geometry_input = data.pop('geometry_input', None)
+        if geometry_input is not None:
+            if data.get('geometry') is not None:
+                raise serializers.ValidationError({'geometry_input': 'Выберите готовую геометрию или задайте новую'})
+            serializer = JointGeometrySerializer(data={**geometry_input, 'seam_id': operation.seam_id})
+            try:
+                serializer.is_valid(raise_exception=True)
+                data['geometry'] = serializer.save()
+            except serializers.ValidationError as exc:
+                detail = exc.detail
+                if isinstance(detail, dict):
+                    detail = next(iter(detail.values()), 'Некорректная геометрия')
+                raise serializers.ValidationError({'geometry_input': detail}) from exc
+        geometry = data.get('geometry', getattr(instance, 'geometry', None))
+        if geometry is None:
+            if instance and instance.geometry_id:
+                data.update(groove_type='', groove_angle=None, groove_gap=None, groove_root=None,
+                            groove_cap=None, groove_root_cap=None, groove_width=None, groove_svg='')
+            return
+        if geometry.seam_id != operation.seam_id:
+            raise serializers.ValidationError({'geometry_id': 'Геометрия относится к другому соединению'})
+        if any(geometry.context.get(k) != v for k,v in seam_context(seam).items()):
+            raise serializers.ValidationError({'geometry_id': 'Исходные данные шва изменились. Создайте новую геометрию.'})
+        if geometry.rule_id:
+            process = geometry.context['normative']['process']
+            method = data.get('method', getattr(instance, 'method', None))
+            if method is None or method.process != ('tig' if process in ('ИН','ИНп') else 'mig'):
+                raise serializers.ValidationError({'geometry_id': 'Категория способа сварки не соответствует правилу ГОСТ'})
+            passes = data.get('passes')
+            has_filler = bool(data.get('filler', getattr(instance,'filler',None)))
+            if passes is not None:
+                has_filler |= any(bool(p.get('filler')) for p in passes)
+            elif instance:
+                has_filler |= instance.passes.filter(filler__isnull=False).exists()
+            releasing = data.get('is_released', False)
+            if (process == 'ИН' and has_filler) or (releasing and process in ('ИНп','ИП','УП') and not has_filler):
+                raise serializers.ValidationError({'geometry_id': 'Наличие присадки не соответствует правилу ГОСТ'})
+            gas = data.get('shield_gas', getattr(instance, 'shield_gas', None))
+            category = gas_category(gas)
+            if (gas or releasing) and category != ('co2' if process == 'УП' else 'inert'):
+                raise serializers.ValidationError({'geometry_id': 'Категория защитного газа не подтверждена для правила ГОСТ. Используйте подтверждённый газ или нестандартное соединение.'})
+        # Проекция для прежних потребителей до удаления старых полей.
+        data.update(legacy_card_fields(geometry))
+
+    @transaction.atomic
     def create(self, validated_data):
+        operation = validated_data["operation"]
+        Operation.objects.select_for_update().get(pk=operation.pk)
+        if WeldingCard.objects.filter(operation=operation).exists():
+            raise serializers.ValidationError({"operation_id": "Карта уже существует. Создайте новую редакцию."})
+        self._bind_geometry(validated_data, operation)
         passes_data = validated_data.pop("passes", [])
         request = self.context.get("request")
         if request and request.user.is_authenticated:
             validated_data["author"] = request.user
-        card = WeldingCard.objects.create(**validated_data)
+        card = WeldingCard.objects.create(revision=1, **validated_data)
         self._save_passes(card, passes_data)
         return card
 
+    @transaction.atomic
     def update(self, instance, validated_data):
-        # выпущенная карта — документ, по ней уже варят.
-        # Правки только через новую редакцию
-        if instance.is_released and not validated_data.get("is_released") is False:
-            if any(k != "is_released" for k in validated_data):
-                raise serializers.ValidationError(
-                    "Выпущенную карту править нельзя. Снимите отметку «выпущена» "
-                    "или создайте новую редакцию"
-                )
+        Operation.objects.select_for_update().get(pk=instance.operation_id)
+        instance = WeldingCard.objects.get(pk=instance.pk)
+        if instance.is_locked or instance.runs.exists() or instance.passes.filter(runs__isnull=False).exists():
+            raise serializers.ValidationError("Карта зафиксирована. Создайте новую редакцию.")
+        if validated_data.get("operation", instance.operation).pk != instance.operation_id:
+            raise serializers.ValidationError({"operation_id": "Операцию существующей карты менять нельзя."})
+        if instance.revision > 1 and validated_data.get("card_no", instance.card_no) != instance.card_no:
+            raise serializers.ValidationError({"card_no": "Номер карты в новой редакции менять нельзя."})
 
+        self._bind_geometry(validated_data, instance.operation, instance)
         passes_data = validated_data.pop("passes", None)
-
         for attr, value in validated_data.items():
+            if attr in ("tungsten", "filler", "shield_gas", "backing_gas", "plasma_gas", "flux") and getattr(instance, attr + "_id") != (value.pk if value else None):
+                setattr(instance, attr + "_text", "")
             setattr(instance, attr, value)
+        if instance.is_released:
+            WeldingCard.objects.filter(operation_id=instance.operation_id, is_released=True, is_archived=False).exclude(pk=instance.pk).update(is_archived=True)
         instance.save()
-
-        # проходы пересобираем целиком — их единицы, а порядок важен
         if passes_data is not None:
             instance.passes.all().delete()
             self._save_passes(instance, passes_data)
-
         return instance
 
     @staticmethod
@@ -291,6 +371,85 @@ class WeldingCardListSerializer(serializers.ModelSerializer):
             "seam_number", "seam_thickness_1", "seam_thickness_2",
             "material_1_marka", "material_2_marka",
             "method_name", "equipment_name",
-            "passes_count", "is_released",
+            "passes_count", "is_released", "is_archived",
             "author_name", "created_at",
         ]
+
+
+def revision_changes(previous, current, extra_labels):
+    if previous is None:
+        return []
+
+    changes = []
+
+    def display(value):
+        if value is None or value == "":
+            return "—"
+        if isinstance(value, bool):
+            return "Да" if value else "Нет"
+        if isinstance(value, Decimal):
+            return format(value.normalize(), "f").replace(".", ",")
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False, sort_keys=True)
+        return str(value)
+
+    def add(label, before, after, pass_no=None, field="", *, changed=None):
+        if changed is None:
+            changed = before != after
+        if changed:
+            changes.append({"label": label, "field": field, "pass_no": pass_no,
+                            "before": display(before), "after": display(after)})
+
+    def compare_extra(before, after, pass_no, path=""):
+        if (isinstance(before, dict) and (isinstance(after, dict) or after is None)
+                or isinstance(after, dict) and before is None):
+            before, after = before or {}, after or {}
+            for key in sorted(before.keys() | after.keys()):
+                compare_extra(before.get(key), after.get(key), pass_no, f"{path}.{key}" if path else key)
+            return
+        label = extra_labels.get(path, path)
+        add(label, before, after, pass_no, f"extra.{path}")
+
+    def compare(before, after, pass_no=None):
+        ignored = {"id", "card", "operation", "no", "revision", "is_released", "is_archived",
+                   "author", "author_name", "created_at", "updated_at", "extra", "groove_svg"}
+        for field in after._meta.concrete_fields:
+            name = field.name
+            if field.primary_key or name in ignored or name.endswith("_text"):
+                continue
+            label = "Заход валика на кромку, мм" if name == "groove_width" else str(field.verbose_name)
+            if field.is_relation:
+                def relation_value(obj):
+                    key = getattr(obj, field.attname)
+                    snapshot = getattr(obj, f"{name}_text", "")
+                    related = getattr(obj, name) if key is not None and not snapshot else None
+                    return (key, snapshot), snapshot or (str(related) if related is not None else None)
+                old_key, old_text = relation_value(before)
+                new_key, new_text = relation_value(after)
+                add(label, old_text, new_text, pass_no, name, changed=old_key != new_key)
+            else:
+                add(label, getattr(before, name), getattr(after, name), pass_no, name)
+        compare_extra(before.extra, after.extra, pass_no)
+
+    compare(previous, current)
+    if current.geometry_id != previous.geometry_id and current.geometry_id:
+        labels = {'gap': 'Зазор', 'angle_1': 'Угол скоса 1', 'angle_2': 'Угол скоса 2',
+                  'root_1': 'Притупление 1', 'root_2': 'Притупление 2', 'weld_width': 'Полная ширина шва',
+                  'reinforcement': 'Усиление', 'root_reinforcement': 'Обратное усиление',
+                  'leg_1': 'Катет 1', 'leg_2': 'Катет 2', 'overlap': 'Нахлёст'}
+        old = previous.geometry.parameters if previous.geometry_id else {}
+        for key, label in labels.items():
+            add(label, old.get(key), current.geometry.parameters.get(key), field=f'geometry.{key}')
+    if not previous.geometry_id and not current.geometry_id and previous.groove_svg != current.groove_svg:
+        add("Эскиз разделки", "Был сохранён" if previous.groove_svg else "—",
+            "Обновлён" if current.groove_svg else "—", field="groove_svg", changed=True)
+    old_passes = {p.no: p for p in previous.passes.all()}
+    new_passes = {p.no: p for p in current.passes.all()}
+    for no in sorted(old_passes.keys() | new_passes.keys()):
+        if no not in old_passes:
+            add("Проход", None, "Добавлен", no, "pass")
+        elif no not in new_passes:
+            add("Проход", "Был", "Удалён", no, "pass")
+        else:
+            compare(old_passes[no], new_passes[no], no)
+    return changes

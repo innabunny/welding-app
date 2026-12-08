@@ -54,7 +54,7 @@ class SeedSearchCardsTests(TestCase):
     def test_refresh_fills_missing_but_preserves_existing_values(self):
         self.seed()
         card = WeldingCard.objects.get(card_no='QA-TK-0001')
-        WeldingCard.objects.filter(pk=card.pk).update(filler=None, filler_text='', heat_treatment='Особая обработка')
+        WeldingCard.objects.filter(pk=card.pk).update(is_released=False, filler=None, filler_text='', heat_treatment='Особая обработка')
         card.passes.update(filler_diameter=None)
         self.seed(refresh=True)
         card.refresh_from_db()

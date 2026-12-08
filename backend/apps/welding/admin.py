@@ -1,5 +1,9 @@
+from django import forms
 from django.contrib import admin
 from django.utils.html import format_html
+
+from apps.technology.models import Operation
+from apps.weldingcards.models import WeldingCard
 
 from .models import (
     ArcRun,
@@ -42,6 +46,10 @@ class OperationRunInline(admin.TabularInline):
     extra = 0
     fields = ("operation", "card", "welder", "equipment", "status", "finished_at")
     show_change_link = True
+    readonly_fields = ("operation", "card")
+
+    def has_add_permission(self, request, obj=None):
+        return False
 
 
 class ArcRunInline(admin.TabularInline):
@@ -77,8 +85,34 @@ class WeldAdmin(admin.ModelAdmin):
         return obj.runs.count()
 
 
+class OperationRunAdminForm(forms.ModelForm):
+    class Meta:
+        model = OperationRun
+        fields = "__all__"
+
+    def clean(self):
+        data = super().clean()
+        if self.instance.pk:
+            return data
+        operation = data.get("operation")
+        card = data.get("card")
+        weld = data.get("weld")
+        if operation and card:
+            Operation.objects.select_for_update().get(pk=operation.pk)
+            if not WeldingCard.objects.filter(pk=card.pk, operation=operation, is_released=True, is_archived=False).exists():
+                self.add_error("card", "Выберите действующую карту этой операции.")
+        if operation and weld and weld.seam_id != operation.seam_id:
+            self.add_error("operation", "Операция относится к другому шву.")
+        return data
+
+
 @admin.register(OperationRun)
 class OperationRunAdmin(admin.ModelAdmin):
+    form = OperationRunAdminForm
+
+    def get_readonly_fields(self, request, obj=None):
+        return ("weld", "operation", "card") if obj else ()
+
     list_display = (
         "__str__", "card", "welder", "equipment",
         "status", "shrinkage_display", "finished_at",

@@ -23,11 +23,12 @@ export interface Operation {
   order: number
   /** Контроль после операции: ['РК', 'ВИК'] */
   requiredControls: string[]
-  /** Есть ли уже карта: на операцию можно завести только одну */
+  /** Есть ли карта или её редакции */
   hasCard: boolean
   cardId: number | null
   cardNo: string
   cardIsReleased: boolean
+  cardIsArchived: boolean
 }
 
 export interface SeamSpec {
@@ -97,4 +98,45 @@ export interface PartFilters {
   active?: boolean
   /** Только детали, где есть операции без техкарты */
   withoutCards?: boolean
+}
+
+export type JointShape = 'I' | 'V' | 'bevel' | 'tee' | 'corner' | 'lap'
+type ButtParameter = 'gap' | 'angle1' | 'angle2' | 'root1' | 'root2' | 'weldWidth' | 'reinforcement' | 'rootReinforcement'
+type FilletParameter = 'leg1' | 'leg2' | 'overlap'
+export type GeometryParameter = ButtParameter | FilletParameter
+export type GeometryParameters = Record<ButtParameter, number | string | null> & Partial<Record<FilletParameter, number | string | null>>
+export interface GeometryInput {
+  shape: JointShape
+  variant: string
+  ruleId: number | null
+  parameters: GeometryParameters
+}
+export interface GeometryPreview {
+  parameters: GeometryParameters
+  section: { grooveAreaMm2: number | null; openingMm: number | null }
+  svg: string
+}
+export interface JointGeometry extends GeometryPreview {
+  id: number
+  seamId: number
+  variant: string
+  revision: number
+  shape: JointShape
+  ruleId: number | null
+  context: { normative?: { standard: string; designation: string; process: string; table: number } }
+}
+export interface JointTemplateRule {
+  id: number
+  process: 'ИН' | 'ИНп' | 'ИП' | 'УП'
+  thicknessMin: string
+  thicknessMax: string
+  sourceTable: number
+  parameters: Partial<Record<GeometryParameter, { nominal?: number; minimum?: number; maximum?: number }>>
+}
+export interface JointTemplate {
+  id: number
+  standard: string
+  designation: string
+  shape: JointShape
+  rules: JointTemplateRule[]
 }

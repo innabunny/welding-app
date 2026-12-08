@@ -6,6 +6,15 @@ from .models import WeldingCard, WeldPass
 class WeldPassInline(admin.TabularInline):
     model = WeldPass
     extra = 0
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
     fields = (
         "no",
         "current_min", "current_max",
@@ -30,9 +39,10 @@ class WeldingCardAdmin(admin.ModelAdmin):
         "method",
         "equipment",
         "is_released",
+        "is_archived",
         "created_at",
     )
-    list_filter = ("method", "equipment", "is_released", "welding_mode")
+    list_filter = ("method", "equipment", "is_released", "is_archived", "welding_mode")
     search_fields = (
         "card_no",
         "operation__part__number",
@@ -41,6 +51,15 @@ class WeldingCardAdmin(admin.ModelAdmin):
     date_hierarchy = "created_at"
     inlines = (WeldPassInline,)
     readonly_fields = ("author_name", "created_at", "updated_at")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def get_queryset(self, request):
         # деталь, операция и шов показываются колонками — тянем сразу
@@ -62,7 +81,7 @@ class WeldingCardAdmin(admin.ModelAdmin):
 
     fieldsets = (
         ("Документ", {
-            "fields": ("operation", "card_no", "revision", "is_released"),
+            "fields": ("operation", "card_no", "revision", "is_released", "is_archived"),
             "description": (
                 "Деталь, номер операции и шов берутся из выбранной операции. "
                 "Материалы и толщина — из шва."

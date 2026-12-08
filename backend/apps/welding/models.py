@@ -195,10 +195,9 @@ class WeldPassRun(models.Model):
     )
     no = models.PositiveSmallIntegerField("№ прохода")
 
-    # план этого прохода. SET_NULL: карту могут отредактировать,
-    # а запись о том, что проход варили, должна пережить правку плана
+    # Историческая ссылка на проход конкретной редакции.
     planned_pass = models.ForeignKey(
-        "weldingcards.WeldPass", on_delete=models.SET_NULL,
+        "weldingcards.WeldPass", on_delete=models.PROTECT,
         null=True, blank=True, related_name="runs", verbose_name="Проход по карте",
     )
 

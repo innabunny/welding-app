@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Operation, Part, SeamSpec
+from .models import JointTemplate, JointTemplateRule, Operation, Part, SeamSpec
 
 
 class SeamInline(admin.TabularInline):
@@ -38,3 +38,29 @@ class OperationAdmin(admin.ModelAdmin):
     list_display = ("part", "number", "name", "seam", "order")
     search_fields = ("part__number", "number", "name")
     list_select_related = ("part", "seam")
+
+
+class ReadOnlyNormativeAdmin(admin.ModelAdmin):
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(JointTemplate)
+class JointTemplateAdmin(ReadOnlyNormativeAdmin):
+    list_display = ('standard', 'designation', 'revision', 'joint_type', 'shape', 'source_edition')
+    list_filter = ('standard', 'joint_type', 'shape')
+    search_fields = ('standard', 'designation')
+
+
+@admin.register(JointTemplateRule)
+class JointTemplateRuleAdmin(ReadOnlyNormativeAdmin):
+    list_display = ('template', 'process', 'thickness_min', 'thickness_max', 'source_table')
+    list_filter = ('template__standard', 'template', 'process', 'source_table')
+    list_select_related = ('template',)
+    search_fields = ('template__designation', 'template__standard')
