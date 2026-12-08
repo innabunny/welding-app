@@ -12,7 +12,7 @@ frontend/dist/
 # сборка фронта, которую раздаёт Django
 backend/static/spa/
 
-# сборка exe: статика админки и артефакты PyInstaller
+# Статика и артефакты сборки
 backend/staticfiles/
 backend/build/
 backend/dist/

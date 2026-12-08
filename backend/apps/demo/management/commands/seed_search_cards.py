@@ -1,25 +1,7 @@
-"""Добавляет учебные технологические карты для проверки поиска и фильтров.
+"""Воспроизводимые карты для проверки поиска; режимы не предназначены для реальной сварки.
 
-Разместить: backend/apps/demo/management/commands/seed_search_cards.py
-
-НАЗНАЧЕНИЕ
-----------
-Отдельная команда для локальной разработки интерфейса «Технологические карты».
-Она НЕ имитирует выполненную сварку и НЕ создаёт реальную телеметрию.
-Использовать созданные режимы для настоящих сварочных операций НЕЛЬЗЯ:
-значения тока, напряжения и скорости условные, а статус «выпущена» нужен
-только для проверки фильтра статусов в приложении.
-
-Главное отличие от seed_demo:
-  * работает поверх fixtures/seed.json и других имеющихся данных;
-  * НЕ использует --reset и ничего не удаляет;
-  * повторный запуск с тем же --count не создаёт дубликаты;
-  * --refresh дополняет пустые поля собственных карт без выполнений;
-  * --groups добавляет 30 сопоставимых карт с отдельной нумерацией;
-  * создаёт собственные детали с префиксом QA-SEARCH-, не меняя чужие.
-
-Пример:
-  python manage.py seed_search_cards --count 60 --refresh --groups
+Не удаляет данные; --refresh заполняет пустые поля собственных карт без выполнений.
+Запуск: python manage.py seed_search_cards --count 60 --refresh --groups
 """
 
 from decimal import Decimal
@@ -36,16 +18,12 @@ from apps.weldingcards.models import WeldingCard, WeldPass
 from apps.demo.search_card_data import gost_butt_dimensions, groove_dimensions, groove_svg
 
 
-# Специальный префикс помогает сразу увидеть, что документ тестовый.
-# Никогда не используем реальные номера карт или чертежей предприятия.
+# Зарезервированные номера тестовых документов.
 PART_PREFIX = "QA-SEARCH-"
 CARD_PREFIX = "QA-TK-"
 DEMO_MARKER = "[QA-SEARCH: учебные данные, НЕ для производства]"
 
-# Специально включаем повторяющиеся сочетания материала и толщины:
-# это позволяет проверять, что поиск возвращает НЕ только первую карту.
-# Значения толщин — миллиметры, выбор способа условный и не означает,
-# что такая технология квалифицирована для указанного материала.
+# Повторяющиеся условия для проверки поиска аналогов.
 EXAMPLES = (
     ("12Х18Н10Т", "8.0", "tig1"),
     ("12Х18Н10Т", "8.0", "tig2"),
@@ -61,18 +39,15 @@ EXAMPLES = (
     ("03Х12Н9К4МЛ", "6.0", "tig3"),
 )
 
-# Разные толщины нужны для проверки диапазонов «от / до».
 THICKNESSES = tuple(map(Decimal, (
     "0.8", "1.0", "1.5", "2.0", "2.5", "3.0", "4.0", "5.0",
     "6.0", "8.0", "10.0", "12.0", "16.0", "20.0",
 )))
 
-# При отсутствии отдельного вида в БД пропускаем его и используем
-# доступные способы. Команда не добавляет справочники самостоятельно.
+# Используем только имеющиеся справочники.
 METHOD_IDS = ("tig1", "tig2", "tig3", "tig4", "mig", "plasma", "ebw", "diff")
 JOINT_TYPES = ("Стыковое", "Угловое", "Тавровое")
-# Новая серия: пять документов с одинаковыми условиями, но разными режимами.
-# Номера старой серии сохраняются; 301–330 — целевые группы поиска.
+# Группы по пять сопоставимых карт, номера 0301–0330.
 GROUPS = (
     ("06Х15Н6МВФБ (ВНС-16)", "8", "tig1"),
     ("06Х15Н6МВФБ (ВНС-16)", "8", "tig2"),
@@ -115,8 +90,6 @@ class Command(BaseCommand):
                 "справочники: python manage.py loaddata fixtures/seed.json"
             )
 
-        # Все связи выбираем из существующих справочников: не создаём
-        # искусственные марки материалов и не подменяем модели проекта.
         materials_by_mark = {mat.marka: mat for mat in materials}
         equipment_by_method = {}
         for equipment in Equipment.objects.order_by("pk"):
@@ -126,7 +99,6 @@ class Command(BaseCommand):
         old_cards = 0
         refreshed = 0
         created_ids = set()
-        # Одна транзакция: при ошибке не остаются «полудетали» без карты.
         indices = list(range(1, count + 1))
         if groups:
             indices.extend(range(301, 331))
@@ -144,8 +116,7 @@ class Command(BaseCommand):
                 else:
                     old_cards += 1
             if refresh:
-                # Все собственные серии, включая созданные ранее с отдельным
-                # префиксом (например, ВНС-16), независимо от --count.
+                # Все собственные серии, независимо от --count.
                 candidates = WeldingCard.objects.filter(
                     operation__part__number__startswith=PART_PREFIX,
                     operation__part__note=DEMO_MARKER,
@@ -180,12 +151,7 @@ class Command(BaseCommand):
 
     @staticmethod
     def _scenario(index, materials, materials_by_mark, methods):
-        """Готовим воспроизводимый набор данных без случайных значений.
-
-        Первые сценарии специально подходят для ручных проверок:
-        несколько карт по 12Х18Н10Т/8 мм, несколько — по ВТ1-0/4 мм.
-        Остальные варьируют материал, толщину, способ и геометрию.
-        """
+        """Детерминированные сценарии поиска."""
         if 301 <= index <= 330:
             mark, thickness, method_id = GROUPS[(index - 301) // 5]
             if mark not in materials_by_mark or method_id not in methods:
@@ -207,9 +173,7 @@ class Command(BaseCommand):
                 method = list(methods.values())[(index - 1) % len(methods)]
             t1 = THICKNESSES[((index - 1) * 3) % len(THICKNESSES)]
 
-        # У части швов материалы разные, и толщины позиций различаются:
-        # это проверяет, не склеивает ли фильтр материал первой позиции
-        # с толщиной второй. Комбинации условны и не являются WPS.
+        # Разные материалы и толщины проверяют привязку фильтров к стороне шва.
         mixed = index % 11 == 0 and len(materials) > 1
         other_material = materials[(materials.index(material) + 1) % len(materials)] if mixed else material
         t2 = t1 + Decimal("1.5") if mixed else t1
@@ -227,12 +191,7 @@ class Command(BaseCommand):
 
     @staticmethod
     def _create_if_absent(index, data, equipment_by_method):
-        """Создаём отдельную цепочку Part→SeamSpec→Operation→Card.
-
-        У карты OneToOne на Operation, поэтому нельзя просто создавать
-        ещё одну WeldingCard для уже существующей операции из seed.json.
-        Мы заводим учебную операцию вместе с отдельной учебной деталью.
-        """
+        """Отдельная деталь и операция для каждой карты (OneToOne)."""
         part_no = f"{PART_PREFIX}{index:04d}"
         card_no = f"{CARD_PREFIX}{index:04d}"
         part, created = Part.objects.get_or_create(
@@ -243,8 +202,7 @@ class Command(BaseCommand):
                 "is_active": True,
             },
         )
-        # Если чужая запись случайно заняла зарезервированный номер,
-        # ничего в ней не меняем и прерываем транзакцию.
+        # Чужие записи с совпавшим номером не изменяем.
         if not created and part.note != DEMO_MARKER:
             raise CommandError(f"Конфликт номера {part_no}: существует неучебная деталь")
 
@@ -273,8 +231,7 @@ class Command(BaseCommand):
             },
         )
 
-        # В рамках собственной тестовой серии не перезаписываем уже
-        # существующие карты: повторный запуск должен быть безопасным.
+        # Повторный запуск не перезаписывает существующие карты.
         if WeldingCard.objects.filter(operation=operation).exists():
             existing = WeldingCard.objects.get(operation=operation)
             if existing.card_no != card_no:
@@ -285,7 +242,6 @@ class Command(BaseCommand):
 
         equipment_list = equipment_by_method.get(data["method"].pk, [])
         equipment = equipment_list[(0 if 301 <= index <= 330 else index) % len(equipment_list)] if equipment_list else None
-        # Импульсный режим допустим только там, где он поддерживается.
         pulse = bool(data["is_pulse"] and equipment and equipment.has_pulse)
         card = WeldingCard.objects.create(
             operation=operation,
@@ -300,9 +256,7 @@ class Command(BaseCommand):
             extra={"demo": True, "not_for_production": True},
         )
 
-        # Условные диапазоны нужны только для тестирования отображения,
-        # сортировки и подбора похожих карт. Они НЕ являются техническими
-        # рекомендациями и не могут использоваться для сварки.
+        # Условные диапазоны для проверки поиска.
         thickness = data["thickness_1"]
         pass_count = 1 if thickness <= Decimal("2") else 2 if thickness <= Decimal("6") else 3
         for number in range(1, pass_count + 1):
@@ -328,7 +282,7 @@ class Command(BaseCommand):
         for key, value in values.items():
             if value is None or getattr(obj, key) not in (None, ""):
                 continue
-            # Не подставляем FK, противоречащий уже записанному снимку.
+            # Сохраняем согласованность FK и сохранённого снимка.
             if key in {"filler", "tungsten", "shield_gas", "backing_gas", "plasma_gas", "flux"} and getattr(obj, key + "_text", ""):
                 continue
             setattr(obj, key, value)
@@ -354,8 +308,7 @@ class Command(BaseCommand):
             pair = MaterialPair.objects.filter(material_1_id=a, material_2_id=b).first()
         available = list(pair.fillers.filter(kind=FillerMaterial.Kind.WIRE).order_by("marka", "diameter", "pk")) if pair else []
         if not available:
-            # Условный выбор для проверки интерфейса только из существующего
-            # справочника; не создаёт и не изменяет допустимые MaterialPair.
+            # Используем справочник, не изменяя MaterialPair.
             marks = [m.marka for m in (seam.material_1, seam.material_2) if m]
             if marks and all(m == "12Х18Н10Т" for m in marks):
                 available = list(wires.filter(marka__in=["Св-04Х19Н11М3", "Св-08Х20Н9Г7Т"]))
@@ -415,9 +368,7 @@ class Command(BaseCommand):
         card.extra = extra
         if seam.joint_type == "Стыковое" and seam.thickness_1 and seam.thickness_2 and arc:
             if not card.groove_type:
-                # ГОСТ распространяется на стали и никелевые/железоникелевые
-                # сплавы. Для других материалов и неподдержанных соединений
-                # сохраняем обычную условную геометрию без ссылки на ГОСТ.
+                # ГОСТ применяем только к поддержанным соединениям и материалам.
                 steel = all(m and m.group_id and m.group.code == "Стали и никелевые сплавы"
                             for m in (seam.material_1, seam.material_2))
                 has_wire = bool(card.filler_id or card.filler_text or

@@ -2,7 +2,7 @@ from django.apps import AppConfig
 
 
 class DemoConfig(AppConfig):
-    """Демо-наполнение: команда seed_demo. Моделей нет."""
+    """Генератор карт для проверки поиска."""
 
     name = "apps.demo"
     verbose_name = "Демо-данные"

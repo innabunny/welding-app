@@ -1,18 +1,4 @@
-# Сервис-приёмник телеметрии.
-#
-# Что он делает, в двух словах: постоянно слушает брокер MQTT и всё,
-# что присылают узлы, раскладывает по двум базам.
-#
-#   события (сеанс начался, дуга погасла) → Postgres, через модели Django
-#   точки замеров                          → ClickHouse, пачками
-#
-# Почему это отдельный сервис, а не код внутри Django. Django отвечает
-# на запросы: пришёл запрос — ответил — забыл. А приёмник работает
-# постоянно, ни на что не отвечая. Это принципиально другой режим,
-# и мешать их в одном процессе неправильно.
-#
-# При этом модели он использует те же, что и Django: подключается
-# к проекту и работает с базой через ORM, как обычный скрипт.
+# Приём телеметрии: события → PostgreSQL, замеры → ClickHouse.
 
 import json
 import logging
@@ -26,13 +12,12 @@ import django
 import paho.mqtt.client as mqtt
 from clickhouse_driver import Client as ClickHouseClient
 
-# --- подключаем проект Django, чтобы пользоваться его моделями -------
-# Папка backend примонтирована в контейнер, её надо показать Python
+# Django ORM из примонтированного backend.
 sys.path.insert(0, "/backend")
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 django.setup()
 
-# импорт моделей ТОЛЬКО после django.setup() — до него они не готовы
+# Модели импортируются после django.setup().
 from apps.equipment.models import Equipment  # noqa: E402
 from apps.equipment.validators import is_valid_node_id  # noqa: E402
 from apps.welders.models import Welder  # noqa: E402
@@ -49,20 +34,15 @@ log = logging.getLogger("collector")
 MQTT_HOST = os.environ.get("MQTT_HOST", "mqtt")
 MQTT_PORT = int(os.environ.get("MQTT_PORT", 1883))
 
-# Точки копятся в памяти и пишутся в ClickHouse пачками.
-# Вставлять по одной нельзя: ClickHouse создаёт на каждую вставку
-# отдельный кусок на диске, и тысяча вставок в секунду его положит.
+# Пакетные вставки ограничивают число частей ClickHouse.
 BATCH_SIZE = 5000
 BATCH_SECONDS = 5
 
 
 class Collector:
     def __init__(self):
-        # недопустимые имена узлов, о которых уже написали в лог
         self.bad_nodes: set[str] = set()
-        # опрос по HTTP; None — выключен (POLL_NODES не 1)
         self.poll_manager = None
-        # узлы, о которых уже написали «данные по MQTT пропускаю»
         self.duplicate_nodes: set[str] = set()
         self.ch = ClickHouseClient(
             host=os.environ.get("CH_HOST", "clickhouse"),
@@ -71,29 +51,22 @@ class Collector:
             user=os.environ.get("CH_USER", "welding"),
             password=os.environ.get("CH_PASSWORD", "welding"),
         )
-        # накопитель точек и время последнего сброса. Пишут в него
-        # поток MQTT и потоки опроса узлов, сбрасывают — основной поток
-        # и поток MQTT. Поэтому два замка: короткий на сам список и
-        # отдельный на сброс — клиент ClickHouse не терпит двух
-        # одновременных запросов из разных потоков
+        # Отдельные блокировки буфера и клиента ClickHouse: запись из нескольких потоков.
         self.buffer: list[tuple] = []
         self.buffer_lock = threading.Lock()
         self.flush_lock = threading.Lock()
         self.last_flush = time.monotonic()
 
-        # кэш: идентификатор участка от узла → id строки в Postgres.
-        # Чтобы не ходить в базу на каждую порцию замеров
+        # Кэш ID участков для замеров и досылки.
         self.arc_ids: dict[tuple[str, int], int] = {}
         self.last_watch = time.monotonic()
 
-    # ─────────────────────────── MQTT ───────────────────────────
 
     def run(self):
         client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         client.on_connect = self.on_connect
         client.on_message = self.on_message
 
-        # если брокер недоступен, пробуем снова, а не падаем
         while True:
             try:
                 client.connect(MQTT_HOST, MQTT_PORT, keepalive=60)
@@ -102,12 +75,9 @@ class Collector:
                 log.warning("брокер недоступен (%s), жду 5 секунд", exc)
                 time.sleep(5)
 
-        # loop_start запускает чтение сообщений в отдельном потоке,
-        # а основной остаётся свободным — он сбрасывает накопитель
         client.loop_start()
         log.info("приёмник запущен")
 
-        # опрос узлов по HTTP — рядом с MQTT, включается переменной
         if os.environ.get("POLL_NODES") == "1":
             from poller import PollManager
             self.poll_manager = PollManager(self)
@@ -125,10 +95,7 @@ class Collector:
 
 
     def watch_if_due(self):
-        """Раз в пять секунд проверяем, не потерялся ли узел.
- 
-        Чаще не нужно: таймаут всё равно тридцать секунд.
-        """
+        """Проверка доступности узлов раз в 5 секунд."""
         if time.monotonic() - self.last_watch < 5:
             return
         self.last_watch = time.monotonic()
@@ -137,7 +104,6 @@ class Collector:
             if lost:
                 log.warning("узлов потеряно: %s", lost)
         except Exception:
-            # сторож не должен ронять приём данных
             log.exception("ошибка проверки связи")        
 
 
@@ -146,8 +112,6 @@ class Collector:
             log.error("не удалось подключиться к брокеру: %s", reason_code)
             return
 
-        # плюс означает «любой узел»: подписка не меняется,
-        # когда появляется второй аппарат
         for topic in ("weld/+/session", "weld/+/arc", "weld/+/samples",
                       "weld/+/access", "weld/+/status", "weld/+/live"):
             client.subscribe(topic, qos=1)
@@ -164,9 +128,7 @@ class Collector:
         kind = msg.topic.rsplit("/", 1)[-1]
         node = data.get("node")
         if node is not None and not (isinstance(node, str) and is_valid_node_id(node)):
-            # имя уходит в тему ответа, в NodeState, в ClickHouse и в каналы
-            # живых значений — с «/», «:» или пробелом где-то дальше сломается.
-            # Пишем в лог один раз на имя, а не на каждое сообщение
+            # Недопустимый node_id логируем один раз.
             if repr(node) not in self.bad_nodes:
                 self.bad_nodes.add(repr(node))
                 log.error(
@@ -178,10 +140,7 @@ class Collector:
         if node:
             touch(node)
 
-        # Узел, который опрашивается по HTTP, данные сварки шлёт и по MQTT,
-        # как только достучится до брокера. Опрос уже пишет сеансы, дуги и
-        # замеры — второй источник задвоил бы каждый сеанс. По MQTT от такого
-        # узла берём только запрос допуска по карте и служебный статус
+        # HTTP уже регистрирует сеансы и замеры этих узлов; MQTT не должен их дублировать.
         if (
             kind in ("session", "arc", "samples", "live")
             and self.poll_manager is not None
@@ -209,11 +168,8 @@ class Collector:
             elif kind == "live":
                 self.handle_live(data)    
         except Exception:
-            # один кривой пакет не должен ронять приёмник:
-            # записали в лог и работаем дальше
             log.exception("ошибка при обработке %s", msg.topic)
 
-    # ──────────────────────── обработчики ────────────────────────
 
     def handle_session(self, data):
         """Начало и конец сеанса сварки."""
@@ -230,8 +186,7 @@ class Collector:
             if uid:
                 welder = Welder.objects.filter(rfid_uid=uid.lower()).first()
 
-            # режим не прислан — «не указан»: «по техпроцессу» без техкарты
-            # ушло бы в отчёты как факт
+            # Без указанного режима не считаем сварку работой по техпроцессу.
             mode = data.get("mode") or WeldingSession.Mode.UNSPECIFIED
             WeldingSession.objects.update_or_create(
                 external_id=sid,
@@ -261,8 +216,6 @@ class Collector:
                 session.finished_at = ms_to_dt(data["ts"])
                 session.save(update_fields=["finished_at"])
                 log.info("сеанс %s закончен", sid)
-                # здесь же запускается разбор: проходы, остановки,
-                # отклонения, расход. Пока синхронно, потом в Celery
                 self.analyze_later(session)
                 send_event(data["node"], {"event": "session_stop", "sid": sid})
 
@@ -297,16 +250,11 @@ class Collector:
             )
 
     def handle_samples(self, data):
-        """Порция замеров: раскладываем в накопитель.
-
-        Время каждой точки считается из t0 и шага, а не приходит
-        с каждой — так сообщение в разы компактнее.
-        """
+        """Время замеров рассчитывается по t0 и шагу пакета."""
         key = (data["sid"], data["aid"])
         arc_id = self.arc_ids.get(key)
         if arc_id is None:
-            # участок ещё не создан или это досылка после обрыва —
-            # ищем в базе
+            # Досылка или участок ещё не в кэше.
             arc_id = self.find_arc_id(data["sid"], data["aid"])
             if arc_id is None:
                 log.warning("порция для неизвестного участка %s", key)
@@ -374,15 +322,9 @@ class Collector:
         log.info("допуск %s для %s: %s", uid, node, answer["allowed"])
 
     def handle_status(self, data):
-        """Узел жив и рассказывает о своём состоянии.
- 
-        Эти поля идут на страницу диагностики. Приходят раз в десять
-        секунд, поэтому пишем только то, что пришло.
-        """
+        """Обновить диагностические поля, присланные узлом."""
         touch(
             data["node"],
-            # timezone здесь — из datetime, а не из Django: у него нет now(),
-            # и раньше каждое сообщение status падало на этой строке
             last_status_at=datetime.now(timezone.utc),
             queued=data.get("queued", 0),
             ip=data.get("ip"),
@@ -396,11 +338,7 @@ class Collector:
             log.info("узел %s досылает %s порций", data["node"], data["queued"])
 
     def handle_live(self, data):
-        """Живой поток: в базу не пишем, сразу в открытые панели.
- 
-        Эти данные теряются без последствий — они нужны только
-        чтобы технолог видел, что происходит прямо сейчас.
-        """
+        """Живые значения для интерфейса, без записи в БД."""
         send_live(data["node"], {
             "i": data.get("i"),
             "u": data.get("u"),
@@ -410,7 +348,6 @@ class Collector:
         })
 
 
-    # ───────────────────────── накопитель ─────────────────────────
 
     def add_rows(self, rows: list[tuple]) -> None:
         """Положить точки в накопитель. Вызывается из любого потока."""
@@ -443,14 +380,13 @@ class Collector:
                 )
                 log.info("записано точек: %s", len(rows))
             except Exception:
-                # не теряем данные: возвращаем в накопитель и пробуем позже
+                # При ошибке вставки возвращаем пачку в буфер.
                 log.exception("ошибка записи в ClickHouse, оставляю в буфере")
                 with self.buffer_lock:
                     self.buffer = rows + self.buffer
             finally:
                 self.last_flush = time.monotonic()
 
-    # ──────────────────────── вспомогательное ────────────────────────
 
     @staticmethod
     def find_equipment(node_id):
@@ -468,12 +404,7 @@ class Collector:
 
     @staticmethod
     def analyze_later(session):
-        """Разбор после закрытия сеанса.
-
-        Пока вызывается прямо здесь. Когда появится Celery,
-        станет фоновой задачей — разбор получасового шва
-        не должен задерживать приём следующих сообщений.
-        """
+        """Синхронный анализ закрытого сеанса."""
         if session.operation_run_id is None:
             return
         try:

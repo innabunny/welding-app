@@ -1,36 +1,6 @@
-# Опрос узлов телеметрии по HTTP.
-#
-# Узел — HTTP-сервер: сам ничего не отправляет, на GET /api/state
-# отвечает текущим состоянием. Прошивку не трогаем, поэтому приёмник
-# спрашивает сам, пять раз в секунду, и по ответам ведёт всё то, что
-# по MQTT узел присылал бы событиями: сеанс, участки дуги, точки.
-#
-# Включается переменной POLL_NODES=1. MQTT при этом работает как раньше.
-#
-# Какие узлы опрашивать — берётся из справочника оборудования: у аппарата
-# должны быть заполнены node_id и node_ip. Справочник перечитывается
-# раз в 30 секунд, перезапускать приёмник после правки не нужно.
-#
-# Что в ответе узла:
-#   a, v           — ток и напряжение в момент опроса → точки и живые значения
-#   arc            — горит ли дуга (ток выше порога прошивки)
-#   allowed, welder — карта приложена и разрешена; welder — номер карты
-#   aa, amin, amax, va, vmin, vmax — статистика С НАЧАЛА текущего участка
-#       дуги, накопительная. В точки её писать нельзя: полоса разброса
-#       расширялась бы к концу прохода. Она идёт в участок дуги
-#       при его закрытии
-#   t, free        — температура и свободная память узла → диагностика
-#   cards_ver, cards_n — версия списка разрешённых карт на узле и число карт
-#       в нём. cards_ver пустой — списка нет, узел запрещает сварку всем
-#   tap_uid, tap_ok, tap_age, tap_seq — последнее прикладывание карты:
-#       номер, принята ли, сколько секунд назад, порядковый номер события.
-#       Каждое новое прикладывание — строка в журнале CardTap
-#
-# Список разрешённых карт узел хранит у себя и сам решает, пускать ли
-# сварщика. Приёмник собирает для каждого узла свой список из базы —
-# с учётом способа сварки его аппарата (см. CardList), сравнивает
-# его версию с cards_ver узла и, если разошлись, отправляет новый
-# на POST /api/cards.
+# HTTP-опрос /api/state и синхронизация RFID через /api/cards (POLL_NODES=1).
+# Узлы выбираются по node_id/node_ip оборудования; перечень обновляется раз в 30 с.
+# a/v — мгновенные замеры, aa/amin/amax и va/vmin/vmax — статистика участка.
 
 import hashlib
 import logging
@@ -55,43 +25,27 @@ from apps.welding.watchdog import OFFLINE_AFTER_SECONDS, mark_offline, touch
 
 log = logging.getLogger("poller")
 
-# Сколько раз в секунду опрашивать узел. Веб-сервер на ESP32 держит всего
-# несколько соединений и закрывает каждое после ответа: при пяти запросах
-# в секунду они не успевают освобождаться, и узел пропускает ответы.
-# Для фоновых значений двух раз хватает. Задаётся в .env: POLL_HZ=2
+# Частота ограничена возможностями HTTP-сервера ESP32.
 POLL_HZ = float(os.environ.get("POLL_HZ", "2"))
-# узел в сети отвечает за десятки миллисекунд; дольше — считаем пропуском
 POLL_TIMEOUT = float(os.environ.get("POLL_TIMEOUT", "0.8"))
-# сколько без дуги держать сеанс открытым, если карту не убрали
 SESSION_IDLE_SECONDS = int(os.environ.get("POLL_SESSION_IDLE_SECONDS", "600"))
-# Через сколько секунд без ответа объявлять «нет связи». Опрос видит
-# пропажу сразу, тридцать секунд сторожа ему ждать незачем. Не меньше
-# нескольких тактов: узел иногда подвисает на пару-тройку секунд.
-# Задаётся в .env: POLL_OFFLINE_SECONDS=5
+# HTTP отмечает потерю связи раньше общего watchdog.
 POLL_OFFLINE_SECONDS = float(os.environ.get("POLL_OFFLINE_SECONDS", "5"))
-# Узел не сообщает режим. «По техпроцессу» без техкарты не пишем: это
-# ушло бы в отчёты как факт. Режим уточняется при привязке к операции.
+# Без техкарты не считаем режим работой по техпроцессу.
 SESSION_MODE = os.environ.get("POLL_SESSION_MODE", WeldingSession.Mode.UNSPECIFIED)
 
-# диагностика узла не меняется пять раз в секунду, а touch пишет в базу
+# Ограничение частоты записи диагностики в БД.
 TOUCH_EVERY_SECONDS = 1.0
-# после стольких пропусков подряд опрашиваем реже, чтобы не долбить
-# пропавший узел и не засорять журнал
+# Замедление опроса недоступного узла.
 SLOW_AFTER_FAILS = 10
 SLOW_PERIOD_SECONDS = 2.0
 RESCAN_SECONDS = 30
 
-# Список карт собирается запросом к базе — не на каждом такте опроса,
-# а не чаще, чем раз в столько секунд для каждого узла. Новая аттестация
-# или карта доедет до узла с такой задержкой
+# Интервал обновления списка RFID из БД.
 CARDS_REFRESH_SECONDS = 5.0
-# куда узел принимает список
 CARDS_PATH = "/api/cards"
-# список длиннее ответа о состоянии — ждём ответа дольше
 CARDS_TIMEOUT = 3.0
-# Отправили, а узел всё ещё показывает старую версию — повторяем
-# не раньше, чем через столько секунд, чтобы не слать список
-# на каждом такте, если узел его не принимает
+# Повтор отправки, если узел не применил версию списка.
 CARDS_RETRY_SECONDS = 15.0
 
 
@@ -107,17 +61,9 @@ def dec(value, places: int = 1) -> Decimal | None:
 
 
 class CardList:
-    """Списки карт, которым разрешено варить, — свой у каждого узла.
+    """RFID-допуск по действующей аттестации на способ сварки; сервисные карты вне аттестации.
 
-    В список узла входят активные сварщики с привязанной картой, у которых
-    есть действующая аттестация на способ сварки аппарата, к которому
-    привязан узел: допуск на аргонодуговую не пускает на полуавтомат.
-    Сервисные карты (is_service) входят в любой список без аттестации.
-
-    Версия — отпечаток самого списка: первые 8 знаков SHA-1 от
-    отсортированных номеров. Одинаковый набор карт — одинаковая версия,
-    поменялся хоть один номер — версия другая. Счётчик вручную вести
-    не нужно, и после перезапуска приёмника версия та же.
+    Версия — 8 символов SHA-1 отсортированных UID.
     """
 
     def __init__(self):
@@ -126,16 +72,10 @@ class CardList:
         self.cache: dict[str, tuple[float, str, list[str]]] = {}
 
     def get(self, node_id: str) -> tuple[str, list[str]]:
-        """Версия и номера карт для узла. Из базы — не чаще CARDS_REFRESH_SECONDS.
-
-        Потоков опроса несколько (по одному на узел): lock не даёт им
-        одновременно править общий кэш.
-        """
+        """Кэш списка для каждого узла, общий для потоков опроса."""
         with self.lock:
             cached = self.cache.get(node_id)
             if cached is None or time.monotonic() - cached[0] >= CARDS_REFRESH_SECONDS:
-                # способ берём заново при каждой сборке: аппарату в
-                # справочнике могли поменять способ, и список должен это учесть
                 method_id = (
                     Equipment.objects.filter(node_id=node_id)
                     .values_list("method_id", flat=True).first()
@@ -149,15 +89,9 @@ class CardList:
 
     @staticmethod
     def build(method_id: str | None) -> tuple[str, list[str]]:
-        """Список для аппарата со способом method_id.
-
-        method_id None — аппарат неизвестен: способ проверить не на чем,
-        поэтому пускаем только сервисные карты, а не всех аттестованных.
-        """
+        """При неизвестном способе разрешаем только сервисные карты."""
         allowed = Q(is_service=True)
         if method_id is not None:
-            # «есть действующая аттестация на этот способ» — подзапрос,
-            # база проверяет его сразу для всех сварщиков одним запросом
             valid = Attestation.objects.filter(
                 welder=OuterRef("pk"), method_id=method_id,
                 status="done", valid_until__gte=date.today(),
@@ -172,8 +106,7 @@ class CardList:
         uids = set()
         for uid in raw:
             uid = uid.strip().lower()
-            # в строку списка — только шестнадцатеричный номер: всё прочее
-            # узел не разберёт, а перевод строки сломал бы формат
+            # Формат протокола допускает только hex UID.
             if uid and all(c in "0123456789abcdef" for c in uid):
                 uids.add(uid)
             else:
@@ -286,15 +219,13 @@ class NodePoller(threading.Thread):
         if self.arc is not None:
             self.arc_had_gap = True
 
-        # молчит дольше порога — «нет связи» сразу, событие уйдёт в браузеры
         if not self.reported_offline and time.monotonic() - (self.failing_since or 0) >= POLL_OFFLINE_SECONDS:
             self.reported_offline = True
             state = NodeState.objects.filter(node_id=self.node_id).first()
             if state is not None:
                 mark_offline(state, self.last_ok_at or now_utc())
 
-        # молчит дольше, чем сторож считает обрывом — закрываем сеанс
-        # на моменте последнего ответа: что было дальше, неизвестно
+        # При обрыве закрываем сеанс на моменте последнего ответа.
         if self.session is not None and self.last_ok_at is not None:
             if now_utc() - self.last_ok_at > timedelta(seconds=OFFLINE_AFTER_SECONDS):
                 self.close_session(self.last_ok_at, "нет связи с узлом", complete=False)
@@ -305,7 +236,6 @@ class NodePoller(threading.Thread):
         if self.fails:
             log.info("узел %s снова отвечает после %s пропусков", self.node_id, self.fails)
         if self.reported_offline:
-            # возврат отмечаем сразу: touch закроет обрыв и известит браузеры
             self.last_touch = 0.0
         self.fails = 0
         self.failing_since = None
@@ -360,8 +290,7 @@ class NodePoller(threading.Thread):
             "ts": int(at.timestamp() * 1000),
         })
 
-        # Список карт и журнал прикладываний — в конце такта и каждый
-        # в своём try: сбой в них не должен ломать сеанс и точки сварки
+        # Ошибки RFID не должны прерывать сбор сварочной телеметрии.
         try:
             self.log_tap(st, at)
         except Exception:
@@ -374,23 +303,15 @@ class NodePoller(threading.Thread):
     # ─────────────────────── карты ───────────────────────
 
     def log_tap(self, st: dict, at: datetime | None = None):
-        """Прикладывание карты — в журнал CardTap и в лог, и принятые, и отказы.
+        """Журнал RFID: новое событие при смене tap_seq, включая перезапуск узла.
 
-        Узел отдаёт только последнее прикладывание, и одно и то же
-        приходит в ответе на каждом такте. Новое событие — когда сменился
-        tap_seq. После перезагрузки узла счёт начинается заново, поэтому
-        сравниваем на «не равно», а не на «больше». Последний записанный
-        номер хранится в базе, так что перезапуск приёмника дубля не даст.
-
-        at — момент ответа узла; время события = at − tap_age.
+        Время события = at − tap_age; последний номер хранится в БД.
         """
         at = at or now_utc()
         seq = st.get("tap_seq")
         if seq is None:
             return
         if not self.tap_seq_loaded:
-            # первый ответ после запуска приёмника: что уже записано
-            # до перезапуска — в базе
             self.tap_seq = (
                 NodeState.objects.filter(node_id=self.node_id)
                 .values_list("last_tap_seq", flat=True).first()
@@ -410,8 +331,7 @@ class NodePoller(threading.Thread):
         except (TypeError, ValueError):
             age = 0.0
 
-        # запись в журнал и номер события — вместе: упадёт одно, не будет
-        # и другого, и на следующем такте событие запишется заново
+        # Запись события и tap_seq атомарна: при ошибке повторим на следующем такте.
         with transaction.atomic():
             if uid:  # пустой номер — с включения узла карту ещё не прикладывали
                 CardTap.objects.create(
@@ -462,7 +382,6 @@ class NodePoller(threading.Thread):
         if node_ver == ver:
             return
 
-        # эту же версию недавно отправляли — даём узлу время, не долбим
         if self.cards_sent_ver == ver and time.monotonic() - self.cards_sent_at < CARDS_RETRY_SECONDS:
             return
         self.cards_sent_ver = ver
@@ -517,7 +436,6 @@ class NodePoller(threading.Thread):
         if uid and welder is None:
             log.warning("узел %s: карта %s не записана ни за одним сварщиком", self.node_id, uid)
 
-        # как у узла: <узел>-<время начала в мс> — уникально и читаемо
         external_id = f"{self.node_id}-{int(at.timestamp() * 1000)}"
         self.session = WeldingSession.objects.create(
             equipment=equipment,
@@ -552,14 +470,8 @@ class NodePoller(threading.Thread):
         self.sink.analyze_later(session)
 
     def close_leftovers(self):
-        """Сеансы этого узла, оставшиеся открытыми после прошлого запуска.
-
-        Приёмник перезапустили посреди сварки — что было между остановкой
-        и запуском, неизвестно. Закрываем на последнем участке дуги
-        и помечаем участки неполными.
-        """
-        # по оборудованию, а не по префиксу external_id: у узла «node»
-        # префикс «node-» совпал бы с сеансами узла «node-01»
+        """Закрыть оставшиеся после перезапуска сеансы как неполные."""
+        # Точное совпадение node_id, а не префикс external_id.
         leftovers = WeldingSession.objects.filter(
             finished_at__isnull=True, equipment__node_id=self.node_id,
         )
@@ -581,13 +493,7 @@ class NodePoller(threading.Thread):
         self.arc_last_state = None
 
     def add_point(self, at: datetime, a: float, v: float):
-        """Замер — в копилку текущей секунды; секунда сменилась — точка в базу.
-
-        В точку идут среднее, минимум и максимум мгновенных a и v за
-        секунду: так получается полоса разброса тока. Накопительные
-        aa/amin/amax узла не годятся — они за весь участок, и полоса
-        росла бы к концу прохода.
-        """
+        """Агрегация мгновенных a/v за секунду, не статистики всего участка."""
         second = at.replace(microsecond=0)
         b = self.bucket
         if b is not None and (b["arc_id"] != self.arc.id or b["at"] != second):
