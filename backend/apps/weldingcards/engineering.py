@@ -64,7 +64,7 @@ def card_record(card, *, material_id, target_thickness=None):
         "plasma_nozzle_d": getattr(card, "plasma_nozzle_d", None),
         "seam_diameter": getattr(seam, "seam_diameter", None),
         "technical_extra": {k: v for k, v in (card.extra or {}).items()
-                            if k not in {"demo", "not_for_production"}} if isinstance(card.extra, dict) else {},
+                            if k not in {"demo", "not_for_production", "seed_series"}} if isinstance(card.extra, dict) else {},
         "filler": _text(card, "filler_text", str(card.filler) if card.filler_id else ""),
         "tungsten": _text(card, "tungsten_text", str(card.tungsten) if card.tungsten_id else ""),
         "shield_gas": _text(card, "shield_gas_text", str(card.shield_gas) if card.shield_gas_id else ""),

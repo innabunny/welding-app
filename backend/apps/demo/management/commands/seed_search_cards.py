@@ -1,170 +1,375 @@
-"""Воспроизводимые карты для проверки поиска; режимы не предназначены для реальной сварки.
+"""Deterministic catalogue for exercising the technology and search workflows."""
 
-Не удаляет данные; --refresh заполняет пустые поля собственных карт без выполнений.
-Запуск: python manage.py seed_search_cards --count 60 --refresh --groups
-"""
-
-from decimal import Decimal
+from collections import Counter
+from dataclasses import dataclass
+from decimal import Decimal as D
+from math import pi
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
+from rest_framework.exceptions import ValidationError
 
-from apps.equipment.models import Equipment, SpeedUnit
+from apps.equipment.models import Equipment
 from apps.materials.models import FillerMaterial, GasFlux, Material, MaterialPair
 from apps.methods.models import WeldingMethod
+from apps.technology.geometry import (GeometryError, finished_parameters,
+                                      nominal_outline, suggested_parameters)
+from apps.technology.geometry_service import (create_geometry, gas_category, prepare_geometry,
+                                               resolved_rule_parameters, validate_rule_context)
 from apps.technology.models import JointGeometry, JointTemplateRule, Operation, Part, SeamSpec
-from apps.technology.geometry_service import create_geometry, gas_category, legacy_card_fields
 from apps.weldingcards.models import WeldingCard, WeldPass
+from apps.weldingcards.serializers import WeldingCardSerializer
 
 
+STEEL = '12Х18Н10Т'
+VNS16 = '06Х15Н6МВФБ (ВНС-16)'
+VNS25 = '03Х12Н10МТР (ВНС-25)'
+TITANIUM = 'ВТ1-0'
+GOST = 'ГОСТ 14771-76'
+SERIES = 'technology-search-v2'
+JOINTS = {'С': 'Стыковое', 'Т': 'Тавровое', 'У': 'Угловое', 'Н': 'Нахлёсточное'}
 
-# Зарезервированные номера тестовых документов.
-PART_PREFIX = "QA-SEARCH-"
-CARD_PREFIX = "QA-TK-"
-DEMO_MARKER = "[QA-SEARCH: учебные данные, НЕ для производства]"
 
-# Повторяющиеся условия для проверки поиска аналогов.
-EXAMPLES = (
-    ("12Х18Н10Т", "8.0", "tig1"),
-    ("12Х18Н10Т", "8.0", "tig2"),
-    ("12Х18Н10Т", "8.0", "mig"),
-    ("12Х18Н10Т", "6.0", "tig1"),
-    ("12Х18Н10Т", "10.0", "tig3"),
-    ("12Х18Н10Т", "12.0", "plasma"),
-    ("ВТ1-0", "4.0", "tig1"),
-    ("ВТ1-0", "4.0", "tig2"),
-    ("ВТ1-0", "2.0", "tig4"),
-    ("03Х12Н10МТР (ВНС-25)", "2.0", "tig1"),
-    ("03Х12Н10МТР (ВНС-25)", "4.0", "mig"),
-    ("03Х12Н9К4МЛ", "6.0", "tig3"),
-)
+@dataclass(frozen=True)
+class Scenario:
+    material: str
+    thickness: D
+    method: str
+    code: str
+    filler: bool = True
+    second: D | None = None
+    ring: bool = False
+    pulse: bool = False
 
-THICKNESSES = tuple(map(Decimal, (
-    "0.8", "1.0", "1.5", "2.0", "2.5", "3.0", "4.0", "5.0",
-    "6.0", "8.0", "10.0", "12.0", "16.0", "20.0",
-)))
+    @property
+    def t2(self):
+        return self.second if self.second is not None else self.thickness
 
-# Используем только имеющиеся справочники.
-METHOD_IDS = ("tig1", "tig2", "tig3", "tig4", "mig", "plasma", "ebw", "diff")
-JOINT_TYPES = ("Стыковое", "Угловое", "Тавровое")
-# Группы по пять сопоставимых карт, номера 0301–0330.
-GROUPS = (
-    ("06Х15Н6МВФБ (ВНС-16)", "8", "tig1"),
-    ("06Х15Н6МВФБ (ВНС-16)", "8", "tig2"),
-    ("06Х15Н6МВФБ (ВНС-16)", "8", "tig3"),
-    ("12Х18Н10Т", "12", "tig2"),
-    ("12Х18Н10Т", "8", "mig"),
-    ("12Х18Н10Т", "8", "tig2"),
-)
+    @property
+    def joint(self):
+        return JOINTS[self.code[0]] if self.code else 'Стыковое'
+
+    @property
+    def process(self):
+        return 'ИП' if self.method == 'mig' else 'ИНп' if self.filler else 'ИН'
+
+
+def scenarios():
+    groups = []
+
+    def add(material, thickness, method, code, *, filler=True, second=None, ring=False, pulse=False):
+        groups.append(Scenario(material, D(str(thickness)), method, code, filler,
+                               D(str(second)) if second is not None else None, ring, pulse))
+
+    # Fifteen directly comparable 8 mm VNS-16 cards across the three TIG methods.
+    for method in ('tig1', 'tig2', 'tig3'):
+        add(VNS16, 8, method, 'С17', ring=method == 'tig3')
+    for thickness, method, code in ((4,'tig1','С2'), (6,'tig2','С17'), (10,'tig2','С17'),
+                                    (12,'tig1','С25'), (12,'tig2','С15'), (16,'tig2','С25'),
+                                    (8,'tig1','С8'), (8,'tig2','С25')):
+        add(VNS16, thickness, method, code)
+    add(VNS16, 8, 'tig2', 'С17', pulse=True)
+    for thickness, method, code in ((2,'tig1','С2'), (4,'tig1','С2'), (6,'tig2','С17'),
+                                    (8,'tig2','С17'), (10,'tig3','С17'), (12,'tig2','С25'),
+                                    (8,'tig1','С25'), (8,'tig1','С17')):
+        add(VNS25, thickness, method, code, ring=method=='tig3')
+    for thickness in (1, 2, 3):
+        for method in ('tig1','tig2'):
+            add(STEEL, thickness, method, 'С2', filler=False)
+    for thickness in (3, 6, 8):
+        for method in ('tig1','tig2'):
+            add(STEEL, thickness, method, 'С17')
+    for thickness, code in ((8,'С17'),(12,'С25'),(20,'С13'),(30,'С23')):
+        add(STEEL, thickness, 'mig', code)
+    for thickness, code, method in ((8,'С17','tig3'),(10,'С17','tig3'),(12,'С25','tig2'),
+                                    (12,'С15','tig2'),(6,'С8','tig1'),(4,'С7','tig2'),
+                                    (6,'С12','tig2'),(8,'С21','tig2')):
+        add(STEEL, thickness, method, code, ring=method=='tig3')
+    for t1,t2,code,method in ((8,6,'Т1','tig1'),(10,6,'Т3','tig2'),(12,8,'Т3','mig'),
+                              (6,4,'Н1','tig1'),(6,4,'Н2','tig2'),(8,6,'Н2','mig'),
+                              (6,4,'У4','tig1'),(8,6,'У5','tig2'),(8,6,'Т6','tig2'),
+                              (8,6,'У6','tig2')):
+        add(STEEL, t1, method, code, second=t2)
+    for thickness, method in ((1,'tig1'),(2,'tig1'),(2,'tig2'),(3,'tig3'),(1,'tig4'),(2,'tig4')):
+        add(TITANIUM, thickness, method, '', filler=False, ring=method=='tig3')
+    return groups
+
+
+def seed_parameters(seam, rule):
+    if rule is None:
+        return 'I', dict(gap=0.1, angle_1=0, angle_2=0, root_1=0, root_2=0,
+                         weld_width=float(seam.thickness_1)*2, reinforcement=.3, root_reinforcement=.2)
+    shape = rule.shape
+    validate_rule_context(seam, shape, rule)
+    limits = resolved_rule_parameters(seam, rule)
+    params = suggested_parameters(shape, seam.thickness_1, seam.thickness_2, limits)
+    t = float(min(seam.thickness_1, seam.thickness_2))
+    defaults = {'weld_width': max(2, 2*t), 'reinforcement': .5, 'root_reinforcement': .5,
+                'root_width': max(1, t), 'edge_offset': float(seam.thickness_2)*.75,
+                'overlap': 4*t, 'leg_1': min(6, t*.75), 'leg_2': min(6, t*.75),
+                'leg_3': min(6, t*.75), 'leg_4': min(6, t*.75)}
+    for key, value in defaults.items():
+        if key not in limits or params.get(key) is not None:
+            continue
+        if key == 'root_reinforcement' and key not in finished_parameters(shape):
+            continue
+        spec = limits[key]
+        low = spec.get('minimum', spec.get('reference_minimum'))
+        high = spec.get('maximum', spec.get('reference_maximum'))
+        if low is not None:
+            value = max(value, low)
+        if high is not None:
+            value = min(value, high)
+        params[key] = round(value, 2)
+    # The shared kernel, including the normative checks, is the source of truth.
+    data = prepare_geometry(seam, shape, params, rule)
+    if any(data['parameters'].get(key) is None for key in finished_parameters(shape)):
+        raise GeometryError('Не заполнены размеры готового шва')
+    if nominal_outline(data['section'])[0] is None:
+        raise GeometryError('Не построен готовый шов')
+    return shape, params
 
 
 class Command(BaseCommand):
-    help = (
-        "Добавить учебные карты для поиска без удаления данных; "
-        "можно запускать повторно"
-    )
+    help = 'Заполнить каталог деталей и технологических карт; повторный запуск не меняет существующие карты.'
 
     def add_arguments(self, parser):
-        parser.add_argument(
-            "--count", type=int, default=60,
-            help="Сколько учебных карт должно существовать после запуска (1–300)",
-        )
-
-        parser.add_argument("--groups", action="store_true",
-                            help="Добавить 30 карт в шести сопоставимых группах (0301–0330)")
-        parser.add_argument("--refresh", action="store_true",
-                            help="Дополнить пустые поля ранее созданных QA-карт")
-
+        parser.add_argument('--count', type=int, default=len(scenarios())*5,
+                            help='Количество карт (по пять сопоставимых карт в группе)')
+        parser.add_argument('--check-only', action='store_true', help='Проверить создание всех записей и откатить транзакцию')
         parser.add_argument('--clear-technology', action='store_true', help='Показать план удаления карт и деталей; наполнение не запускается')
         parser.add_argument('--confirm-clear-technology', action='store_true', help='Выполнить план удаления')
         parser.add_argument('--clear-linked-production', action='store_true', help='Удалить также связанные выполнения, изделия и контроль; сохранить сеансы и дуги')
 
-    def handle(self, *args, count, refresh=False, groups=False, **options):
+    def handle(self, *args, count, check_only=False, **options):
         if (options['confirm_clear_technology'] or options['clear_linked_production']) and not options['clear_technology']:
             raise CommandError('Для удаления требуется также --clear-technology')
         if options['clear_technology']:
-            if refresh or groups:
+            if check_only:
                 raise CommandError('Удаление и наполнение выполняются отдельно')
             self._clear_technology(options['confirm_clear_technology'], options['clear_linked_production'])
             return
-        if count < 1 or count > 300:
-            raise CommandError("Параметр --count должен находиться в диапазоне 1–300")
-
-        materials = list(Material.objects.order_by("pk"))
-        methods = {
-            method.pk: method
-            for method in WeldingMethod.objects.filter(pk__in=METHOD_IDS)
-        }
-        if not materials or not methods:
-            raise CommandError(
-                "Не найдены материалы/способы сварки. Сначала загрузите "
-                "справочники: python manage.py loaddata fixtures/seed.json"
-            )
-
-        materials_by_mark = {mat.marka: mat for mat in materials}
-        equipment_by_method = {}
-        for equipment in Equipment.objects.order_by("pk"):
-            equipment_by_method.setdefault(equipment.method_id, []).append(equipment)
-
-        new_cards = 0
-        old_cards = 0
-        refreshed = 0
-        locked = 0
-        created_ids = set()
-        indices = list(range(1, count + 1))
-        if groups:
-            indices.extend(range(301, 331))
+        groups = scenarios()
+        if not 1 <= count <= len(groups)*5:
+            raise CommandError(f'Количество карт должно быть от 1 до {len(groups)*5}')
+        created = Counter()
+        skipped = 0
         with transaction.atomic():
-            for index in indices:
-                data = self._scenario(index, materials, materials_by_mark, methods)
-                created = self._create_if_absent(index, data, equipment_by_method)
-                if created:
-                    new_cards += 1
-                    card = WeldingCard.objects.get(
-                        operation__part__number=f"{PART_PREFIX}{index:04d}",
-                        operation__number="010", card_no=f"{CARD_PREFIX}{index:04d}")
-                    self._enrich(card, index)
-                    created_ids.add(card.pk)
-                else:
-                    old_cards += 1
-            if refresh:
-                # Все собственные серии, независимо от --count.
-                candidates = WeldingCard.objects.filter(
-                    operation__part__number__startswith=PART_PREFIX,
-                    operation__part__note=DEMO_MARKER,
-                    operation__number="010", card_no__startswith=CARD_PREFIX,
-                ).select_related("operation__part", "operation__seam", "method", "equipment")
-                for card in candidates:
-                    if card.pk in created_ids:
-                        continue
-                    if card.is_locked or card.revision != 1:
-                        locked += 1
-                        continue
-                    suffix = card.operation.part.number[len(PART_PREFIX):]
-                    if card.card_no != CARD_PREFIX + suffix:
-                        continue
-                    number = suffix.rsplit("-", 1)[-1]
-                    if not number.isdecimal() or not isinstance(card.extra, dict):
-                        continue
-                    if not card.extra.get("demo") or not card.extra.get("not_for_production"):
-                        continue
-                    if card.runs.exists() or card.passes.filter(runs__isnull=False).exists():
-                        self.stdout.write(self.style.WARNING(f"Пропущена {card.card_no}: есть фактические выполнения"))
-                        continue
-                    self._enrich(card, int(number))
-                    refreshed += 1
-
-        total = WeldingCard.objects.count()
+            for i in range(count):
+                group, variant = divmod(i, 5)
+                scenario = groups[group]
+                try:
+                    if self._create_card(scenario, group, variant):
+                        created[scenario.joint] += 1
+                    else:
+                        skipped += 1
+                except (GeometryError, ValidationError, CommandError) as exc:
+                    raise CommandError(f'Группа {group+1}, карта {i+1}: {scenario.material}, '
+                                       f'{scenario.thickness}/{scenario.t2} мм, {scenario.method}, '
+                                       f'{scenario.code or "нестандартное"}: {exc}') from exc
+            if check_only:
+                transaction.set_rollback(True)
         self.stdout.write(self.style.SUCCESS(
-            f"Готово: создано {new_cards} учебных карт; "
-            f"ранее существовали {old_cards}, обработано при --refresh {refreshed}, "
-            f"пропущено зафиксированных/новых редакций {locked}; всего карт в базе {total}."
-        ))
-        self.stdout.write(
-            "Новые карты помечены QA-TK-..., детали — QA-SEARCH-... . "
-            "Исходные карты и другие записи не удалялись."
-        )
+            f'{"Проверено" if check_only else "Создано"}: {sum(created.values())}; '
+            f'уже существуют: {skipped}.'))
+        for joint, n in created.items():
+            self.stdout.write(f'{joint}: {n}')
+        if check_only:
+            self.stdout.write('Изменения записей отменены.')
+
+    @staticmethod
+    def _material(mark):
+        matches = list(Material.objects.filter(marka=mark)[:2])
+        if len(matches) != 1:
+            raise CommandError(f'В справочнике должна быть ровно одна марка {mark}')
+        return matches[0]
+
+    @staticmethod
+    def _filler(scenario, material):
+        if not scenario.filler:
+            return None
+        marks = {STEEL: ('Св-08Х20Н9Г7Т','Св-04Х19Н11М3'),
+                 VNS16: ('Св-06Х15Н60М15','ВНС-25'), VNS25: ('ВНС-25','Св-06Х15Н60М15')}
+        allowed = FillerMaterial.objects.filter(kind=FillerMaterial.Kind.WIRE, diameter__gt=0)
+        pair = MaterialPair.objects.filter(material_1=material, material_2=material).first()
+        if pair:
+            allowed = allowed.filter(pk__in=pair.fillers.values('pk'))
+        else:
+            allowed = allowed.filter(marka__in=marks[scenario.material])
+        diameter = D('1.2') if scenario.method == 'mig' else D('1.6') if scenario.thickness <= 8 else D('2.0')
+        candidates = list(allowed.order_by('marka','diameter','pk'))
+        if not candidates:
+            raise CommandError(f'Не найдена присадка для {material.marka}')
+        return min(candidates, key=lambda f: (abs(f.diameter-diameter), f.marka, f.pk))
+
+    @staticmethod
+    def _equipment(scenario, group):
+        equipment = list(Equipment.objects.filter(method_id=scenario.method, is_active=True)
+                         .prefetch_related('speed_units', 'parameters').order_by('name','pk'))
+        if scenario.pulse:
+            equipment = [e for e in equipment if e.has_pulse]
+        eligible = [(e,u) for e in equipment for u in e.speed_units.all()
+                    if u.to_m_per_h is not None and u.to_m_per_h > 0 and (scenario.ring or not u.is_angular)]
+        if not eligible:
+            raise CommandError('Нет активного оборудования с подходящей единицей скорости')
+        preferred = [(e,u) for e,u in eligible if u.is_angular == scenario.ring] or eligible
+        return preferred[group % len(preferred)]
+
+    @staticmethod
+    def _geometry(scenario, seam):
+        if not scenario.code:
+            shape, params = seed_parameters(seam, None)
+            return create_geometry(seam, 'Основной', shape, params)
+        rules = JointTemplateRule.objects.filter(template__standard=GOST, template__revision=1,
+                    template__designation=scenario.code, process=scenario.process).select_related('template').order_by('source_table','thickness_min','pk')
+        errors = []
+        for rule in rules:
+            try:
+                shape, params = seed_parameters(seam, rule)
+            except GeometryError as exc:
+                errors.append(str(exc))
+                continue
+            return create_geometry(seam, 'Основной', shape, params, rule)
+        raise GeometryError('Нет применимого правила с полным контуром: ' + '; '.join(dict.fromkeys(errors)))
+
+    @staticmethod
+    def _passes(scenario, geometry, equipment, unit, filler, variant, backing, diameter):
+        t = min(scenario.thickness, scenario.t2)
+        mig = scenario.method == 'mig'
+        area = geometry.section.get('groove_area_mm2')
+        double = (geometry.context.get('normative', {}).get('designation') in
+                  {'С7','С12','С13','С15','С21','С23','С25','Т3','У5','Н2'})
+        if not scenario.filler:
+            count = 1
+        elif scenario.joint == 'Стыковое':
+            capacity = D(13 if mig else 8)
+            count = max(2 if double else 1, int((D(str(area or 0))/capacity).to_integral_value(rounding='ROUND_CEILING')))
+            if t >= 5:
+                count = max(count, 2 if t <= 8 else 3)
+        else:
+            count = 2 if double else 1
+            if t >= 8:
+                count *= 2
+        factor = unit.to_canonical(D(1), diameter)
+        passes = []
+        shift = D(variant-2)
+        for n in range(1, count+1):
+            root = n == 1 and count > 1
+            if mig:
+                current = min(D(240), D(85)+t*7) - (D(35) if root else 0)
+                voltage = min(D(28), D(17)+current/35)
+                speed = D(17) if root else D(23)
+            else:
+                current = min(D(180), D(25)+t*13) - (D(15) if root else 0)
+                voltage = D(9)+min(t,D(12))/4
+                speed = D(8) if root else D(11)
+                if scenario.method in ('tig2','tig3'):
+                    speed += 2
+            current += shift*2
+            voltage += shift/10
+            speed += shift/2
+            span = D(6) if not mig else D(10)
+            row = dict(no=n, current_min=(current-span).quantize(D('.1')), current_max=(current+span).quantize(D('.1')),
+                       voltage_min=(voltage-D('.5')).quantize(D('.1')), voltage_max=(voltage+D('.5')).quantize(D('.1')),
+                       speed_unit_id=unit.pk, speed_raw_min=((speed-1)/factor).quantize(D('.001')),
+                       speed_raw_max=((speed+1)/factor).quantize(D('.001')),
+                       speed_required=scenario.method in ('tig2','tig3','mig'),
+                       gas_flow_min=D(14 if mig else 8), gas_flow_max=D(18 if mig else 12), extra={})
+            if backing:
+                row.update(backing_flow_min=D(4), backing_flow_max=D(6))
+            if filler:
+                row['filler_diameter'] = filler.diameter
+                if scenario.method in ('tig2','tig3','mig'):
+                    feed = (current/D(40) if mig else D('.8')+D(n%3)/5)
+                    row.update(wire_speed_min=(feed-D('.15')).quantize(D('.01')),
+                               wire_speed_max=(feed+D('.15')).quantize(D('.01')))
+            if scenario.pulse:
+                row.update(pulse_current=(current*D('1.5')).quantize(D('.1')),
+                           pause_current=(current*D('.5')).quantize(D('.1')), pulse_time=D('.5'), pause_time=D('.5'))
+                if scenario.method in ('tig2','tig3'):
+                    row['extra']['arc_gap'] = '2'
+            if mig:
+                row['extra']['voltage_start'] = str(row['voltage_min'])
+            if not root and t >= 8 and scenario.method=='tig2':
+                for parameter in equipment.parameters.all():
+                    if parameter.level=='pass' and parameter.code in ('osc_amplitude','osc_speed','dwell_time'):
+                        row['extra'][parameter.code] = {'osc_amplitude':'2','osc_speed':'4','dwell_time':'0.3'}[parameter.code]
+            passes.append(row)
+        return passes
+
+    def _create_card(self, scenario, group, variant):
+        number = f'73.{group+1:03d}.{variant+1:02d}'
+        card_no = f'{number}-010'
+        existing = WeldingCard.objects.filter(card_no=card_no).order_by('-revision').first()
+        if existing:
+            if existing.extra.get('seed_series') != SERIES or existing.operation.part.number != number:
+                raise CommandError(f'Номер карты {card_no} уже используется')
+            return False
+        if Part.objects.filter(number=number).exists():
+            raise CommandError(f'Номер детали {number} уже используется')
+        material = self._material(scenario.material)
+        method = WeldingMethod.objects.filter(pk=scenario.method, is_active=True).first()
+        if not method:
+            raise CommandError(f'Не найден активный способ {scenario.method}')
+        equipment, unit = self._equipment(scenario, group)
+        filler = self._filler(scenario, material)
+        gas = next((g for g in GasFlux.objects.filter(kind=GasFlux.Kind.GAS).order_by('pk')
+                    if gas_category(g)=='inert' and 'аргон' in g.value.casefold()), None)
+        if not gas:
+            raise CommandError('В справочнике отсутствует аргон')
+        tungsten = None
+        if scenario.method != 'mig':
+            electrodes = list(FillerMaterial.objects.filter(kind=FillerMaterial.Kind.TUNGSTEN, diameter__gt=0).order_by('pk'))
+            if not electrodes:
+                raise CommandError('В справочнике отсутствуют вольфрамовые электроды')
+            wanted = D('1.6') if scenario.thickness<=2 else D('2') if scenario.thickness<=6 else D('3')
+            tungsten = min(electrodes,key=lambda e:(abs(e.diameter-wanted),e.pk))
+        names = {'Стыковое': ('Обечайка корпуса','Секция корпуса','Панель оболочки','Патрубок переходной','Секция кожуха'),
+                 'Тавровое': ('Основание с ребром','Панель с усилителем','Кронштейн','Опорный узел','Рама опорная'),
+                 'Угловое': ('Корпус коробчатый','Угол корпуса','Кожух','Секция короба','Рама сварная'),
+                 'Нахлёсточное': ('Накладка корпуса','Панель с накладкой','Кожух с поясом','Экран защитный','Секция облицовки')}
+        name = ('Патрубок кольцевой', 'Обечайка кольцевая', 'Втулка переходная', 'Секция цилиндрическая', 'Корпус цилиндрический')[variant] if scenario.ring else names[scenario.joint][variant]
+        part = Part.objects.create(number=number, name=name)
+        diameter = D(120+20*(group%4)) if scenario.ring else None
+        length = (diameter*D(str(pi))).quantize(D('.1')) if diameter else D(180+40*variant)
+        # Assumed blank widths (or axial lengths for annular seams), in mm.
+        density = D('4.51') if scenario.material == TITANIUM else D('7.9')
+        mass_1 = (length * D(100) * scenario.thickness * density / D(1000000)).quantize(D('.001'))
+        mass_2 = (length * D(80) * scenario.t2 * density / D(1000000)).quantize(D('.001'))
+        seam = SeamSpec.objects.create(part=part, number='1', joint_type=scenario.joint,
+                    material_1=material, material_2=material, thickness_1=scenario.thickness,
+                    thickness_2=scenario.t2, pos_1='1', pos_2='2', seam_type='кольцевой' if diameter else 'прямой',
+                    seam_diameter=diameter, seam_length=length, mass_1=mass_1, mass_2=mass_2)
+        geometry = self._geometry(scenario, seam)
+        backing = scenario.joint=='Стыковое' and scenario.method!='tig4'
+        controls = ['ВИК','РК'] if scenario.joint=='Стыковое' and scenario.thickness>=3 else ['ВИК','ПВК']
+        operation = Operation.objects.create(part=part, seam=seam, number='010', order=10,
+                                             name='Сварка соединения', required_controls=controls)
+        extra = {'demo': True, 'not_for_production': True, 'seed_series': SERIES}
+        if scenario.method!='tig4':
+            extra.update(position='Неповоротное кольцевое' if scenario.ring else 'Нижнее', nozzle='12' if scenario.method=='mig' else '10')
+        else:
+            extra.update(env_welding='Аргон', env_cooling='Аргон')
+        if scenario.method in ('tig2','tig3'):
+            extra.update(electrode_angle='60', stickout='5')
+        if scenario.method=='mig':
+            extra.update(stickout='12',offset='0')
+        if scenario.method=='tig2':
+            extra['offset']='0'
+        if any(p.level=='card' and p.code=='cyclogram' for p in equipment.parameters.all()):
+            extra['cyclogram']='Нарастание 2 с; спад 3 с'
+        payload = dict(operation_id=operation.pk, card_no=card_no, method_id=method.pk,
+                       equipment_id=equipment.pk, geometry_id=geometry.pk,
+                       welding_mode=WeldingCard.WeldingMode.PULSE if scenario.pulse else WeldingCard.WeldingMode.CONTINUOUS,
+                       tungsten_id=tungsten.pk if tungsten else None, filler_id=filler.pk if filler else None,
+                       shield_gas_id=gas.pk, backing_gas_id=gas.pk if backing else None,
+                       heat_treatment='Не предусмотрена', extra=extra, is_released=not (variant == 4 and group % 4 == 3),
+                       passes=self._passes(scenario, geometry, equipment, unit, filler, variant, backing, diameter))
+        serializer = WeldingCardSerializer(data=payload)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return True
 
     def _clear_technology(self, confirm, clear_linked=False):
         from apps.welding.models import (ArcRun, Deviation, Inspection, OperationRun,
@@ -199,308 +404,3 @@ class Command(BaseCommand):
             except ProtectedError as exc:
                 raise CommandError('Есть защищённые связи; транзакция отменена.') from exc
             self.stdout.write(self.style.SUCCESS('Карты, геометрия, операции, швы и детали удалены. Сеансы, дуги, справочники и данные ClickHouse сохранены.'))
-
-    @staticmethod
-    def _scenario(index, materials, materials_by_mark, methods):
-        """Детерминированные сценарии поиска."""
-        if 301 <= index <= 330:
-            mark, thickness, method_id = GROUPS[(index - 301) // 5]
-            if mark not in materials_by_mark or method_id not in methods:
-                raise CommandError(f"Для целевой группы отсутствует {mark} или {method_id}")
-            material = materials_by_mark[mark]
-            return dict(material_1=material, material_2=material,
-                        thickness_1=Decimal(thickness), thickness_2=Decimal(thickness),
-                        method=methods[method_id], joint_type="Стыковое",
-                        is_released=True, is_pulse=method_id == "tig3", is_ring=method_id == "tig3")
-        if index <= len(EXAMPLES):
-            mark, thickness, method_id = EXAMPLES[index - 1]
-            material = materials_by_mark.get(mark) or materials[(index - 1) % len(materials)]
-            method = methods.get(method_id) or list(methods.values())[(index - 1) % len(methods)]
-            t1 = Decimal(thickness)
-        else:
-            material = materials[((index - 1) * 5) % len(materials)]
-            method = methods.get(METHOD_IDS[(index - 1) % len(METHOD_IDS)])
-            if method is None:
-                method = list(methods.values())[(index - 1) % len(methods)]
-            t1 = THICKNESSES[((index - 1) * 3) % len(THICKNESSES)]
-
-        # Разные материалы и толщины проверяют привязку фильтров к стороне шва.
-        mixed = index % 11 == 0 and len(materials) > 1
-        other_material = materials[(materials.index(material) + 1) % len(materials)] if mixed else material
-        t2 = t1 + Decimal("1.5") if mixed else t1
-        return {
-            "material_1": material,
-            "material_2": other_material,
-            "thickness_1": t1,
-            "thickness_2": t2,
-            "method": method,
-            "joint_type": JOINT_TYPES[(index - 1) % len(JOINT_TYPES)],
-            "is_released": index % 4 != 0,  # 25% — черновики для фильтра
-            "is_pulse": index % 5 == 0,
-            "is_ring": index % 3 == 0,
-        }
-
-    @staticmethod
-    def _create_if_absent(index, data, equipment_by_method):
-        """Отдельная деталь и операция для каждой карты (OneToOne)."""
-        part_no = f"{PART_PREFIX}{index:04d}"
-        card_no = f"{CARD_PREFIX}{index:04d}"
-        part, created = Part.objects.get_or_create(
-            number=part_no,
-            defaults={
-                "name": f"Учебная деталь поиска №{index:04d} (НЕ для производства)",
-                "note": DEMO_MARKER,
-                "is_active": True,
-            },
-        )
-        # Чужие записи с совпавшим номером не изменяем.
-        if not created and part.note != DEMO_MARKER:
-            raise CommandError(f"Конфликт номера {part_no}: существует неучебная деталь")
-
-        seam, _ = SeamSpec.objects.get_or_create(
-            part=part,
-            number="1",
-            defaults={
-                "joint_type": data["joint_type"],
-                "material_1": data["material_1"],
-                "material_2": data["material_2"],
-                "thickness_1": data["thickness_1"],
-                "thickness_2": data["thickness_2"],
-                "seam_type": "кольцевой" if data["is_ring"] else "прямой",
-                "seam_diameter": Decimal("120.0") if data["is_ring"] else None,
-                "seam_length": Decimal("375.0") if data["is_ring"] else Decimal("180.0"),
-            },
-        )
-        operation, _ = Operation.objects.get_or_create(
-            part=part,
-            number="010",
-            defaults={
-                "seam": seam,
-                "name": "Учебная операция сварки (НЕ для производства)",
-                "order": 10,
-                "required_controls": ["ВИК"],
-            },
-        )
-
-        # Повторный запуск не перезаписывает существующие карты.
-        if WeldingCard.objects.filter(operation=operation).exists():
-            existing = WeldingCard.objects.filter(operation=operation).order_by("-revision").first()
-            if existing.card_no != card_no:
-                raise CommandError(f"Операция {operation.pk} занята картой {existing.card_no}")
-            return False
-        if WeldingCard.objects.filter(card_no=card_no).exists():
-            raise CommandError(f"Номер {card_no} уже используется чужой картой")
-
-        equipment_list = equipment_by_method.get(data["method"].pk, [])
-        equipment = equipment_list[(0 if 301 <= index <= 330 else index) % len(equipment_list)] if equipment_list else None
-        pulse = bool(data["is_pulse"] and equipment and equipment.has_pulse)
-        card = WeldingCard.objects.create(
-            operation=operation,
-            card_no=card_no,
-            method=data["method"],
-            equipment=equipment,
-            welding_mode=(WeldingCard.WeldingMode.PULSE if pulse
-                          else WeldingCard.WeldingMode.CONTINUOUS),
-            is_released=data["is_released"],
-            author_name="Демо-данные (не документ)",
-            revision=1,
-            extra={"demo": True, "not_for_production": True},
-        )
-
-        # Условные диапазоны для проверки поиска.
-        thickness = data["thickness_1"]
-        pass_count = 1 if thickness <= Decimal("2") else 2 if thickness <= Decimal("6") else 3
-        for number in range(1, pass_count + 1):
-            current = Decimal("35") + thickness * Decimal("7") + number * Decimal("10")
-            voltage = Decimal("9") + thickness * Decimal("0.3")
-            if 301 <= index <= 330:
-                current += Decimal((index - 301) % 5 - 2) * 2
-                voltage += Decimal((index - 301) % 5 - 2) / 10
-            WeldPass.objects.create(
-                card=card,
-                no=number,
-                current_min=current.quantize(Decimal("0.1")),
-                current_max=(current + Decimal("12")).quantize(Decimal("0.1")),
-                voltage_min=voltage.quantize(Decimal("0.1")),
-                voltage_max=(voltage + Decimal("2")).quantize(Decimal("0.1")),
-            )
-        return True
-
-
-    @staticmethod
-    def _fill(obj, **values):
-        """Не затираем вручную заполненные данные при --refresh."""
-        for key, value in values.items():
-            if value is None or getattr(obj, key) not in (None, ""):
-                continue
-            # Сохраняем согласованность FK и сохранённого снимка.
-            if key in {"filler", "tungsten", "shield_gas", "backing_gas", "plasma_gas", "flux"} and getattr(obj, key + "_text", ""):
-                continue
-            setattr(obj, key, value)
-
-    @classmethod
-    def _enrich(cls, card, index):
-        D = Decimal
-        seam = card.operation.seam
-        method = card.method_id
-        process = card.method.process
-        grouped = 301 <= index <= 330
-        variant = (index - 301) // 5 if grouped else index
-        arc = process in {"tig", "mig", "plasma"}
-        gas_arc = arc and method != "tig4"
-        cls._fill(seam, pos_1="1", pos_2="2",
-                  mass_1=(seam.thickness_1 or D(1))*D("0.12"),
-                  mass_2=(seam.thickness_2 or D(1))*D("0.15"))
-        seam.save()
-        wires = FillerMaterial.objects.filter(kind=FillerMaterial.Kind.WIRE).order_by("marka", "diameter", "pk")
-        pair = None
-        if seam.material_1_id and seam.material_2_id:
-            a, b = sorted((seam.material_1_id, seam.material_2_id))
-            pair = MaterialPair.objects.filter(material_1_id=a, material_2_id=b).first()
-        available = list(pair.fillers.filter(kind=FillerMaterial.Kind.WIRE).order_by("marka", "diameter", "pk")) if pair else []
-        if not available:
-            # Используем справочник, не изменяя MaterialPair.
-            marks = [m.marka for m in (seam.material_1, seam.material_2) if m]
-            if marks and all(m == "12Х18Н10Т" for m in marks):
-                available = list(wires.filter(marka__in=["Св-04Х19Н11М3", "Св-08Х20Н9Г7Т"]))
-            elif any("ВНС-16" in m or "ВНС-25" in m for m in marks):
-                available = list(wires.filter(marka__in=["Св-06Х15Н60М15", "ВНС-25"]))
-            elif len(marks) == 2 and all(m.group_id and m.group.code == "Стали и никелевые сплавы" for m in (seam.material_1, seam.material_2)):
-                available = list(wires)
-            else:
-                available = list(wires.filter(marka__in=marks))
-        # Отдельные TIG-карты без присадки для отрицательных сценариев.
-        use_wire = arc and bool(available) and not (process == "tig" and not grouped and index % 7 == 0)
-        if use_wire:
-            cls._fill(card, filler=available[variant % len(available)])
-        if arc and process != "mig":
-            electrodes = list(FillerMaterial.objects.filter(kind=FillerMaterial.Kind.TUNGSTEN).order_by("marka", "diameter", "pk"))
-            if electrodes:
-                cls._fill(card, tungsten=electrodes[variant % len(electrodes)])
-        gases = list(GasFlux.objects.filter(kind=GasFlux.Kind.GAS).order_by("value", "pk"))
-        argon = next((gas for gas in gases if "аргон" in gas.value.lower()), None)
-        if gas_arc and argon:
-            cls._fill(card, shield_gas=argon, backing_gas=argon)
-        if method == "plasma":
-            cls._fill(card, plasma_gas=argon, plasma_nozzle_d=D("2.5"))
-        if method in {"tig2", "tig3"}:
-            flux = pair.fluxes.order_by("pk").first() if pair else None
-            if not flux and not grouped and index % 4 == 0:
-                flux = GasFlux.objects.filter(kind=GasFlux.Kind.FLUX).order_by("pk").first()
-            cls._fill(card, flux=flux)
-        cls._fill(card, heat_treatment="Не предусмотрена" if grouped or index % 4 else "Отпуск (условный)")
-        extra = dict(card.extra or {})
-        defaults = {}
-        if arc or method == "ebw":
-            defaults["position"] = "Нижнее"
-        if method in {"tig2", "tig3", "plasma"}:
-            defaults["electrode_angle"] = "60"
-        if gas_arc:
-            defaults["nozzle"] = "10"
-        if method in {"tig2", "tig3", "mig"}:
-            defaults["stickout"] = "5" if process == "tig" else "12"
-        if method in {"tig2", "mig", "plasma"}:
-            defaults["offset"] = "0.5"
-        if method == "plasma":
-            defaults["plasma_mode"] = "Проникающий"
-        if method in {"tig4", "diff"}:
-            defaults.update(env_welding="Аргон" if method == "tig4" else "Вакуум",
-                            env_cooling="Аргон" if method == "tig4" else "Вакуум")
-        if method in {"ebw", "diff"}:
-            defaults["vacuum"] = "0.01"
-        if method == "ebw":
-            defaults.update(focus_distance="150", accel_voltage="60", sweep="Круговая")
-        params = list(card.equipment.parameters.all()) if card.equipment_id else []
-        for param in params:
-            if param.level == "card" and param.code == "cyclogram":
-                defaults[param.code] = "Нарастание 2 с; спад 3 с"
-        for key, value in defaults.items():
-            extra.setdefault(key, value)
-        card.extra = extra
-        if (not card.geometry_id and not card.groove_type and not card.groove_svg
-                and seam.joint_type == "Стыковое" and seam.thickness_1 and seam.thickness_2 and arc):
-            steel = all(m and m.group_id and m.group.code == "Стали и никелевые сплавы"
-                        for m in (seam.material_1, seam.material_2))
-            category = gas_category(card.shield_gas)
-            has_wire = bool(card.filler_id or card.passes.filter(filler__isnull=False).exists())
-            code = (("ИНп" if has_wire else "ИН") if method in {"tig1", "tig2", "tig3"} and category == "inert"
-                    else "ИП" if process == "mig" and category == "inert" and has_wire
-                    else "УП" if process == "mig" and category == "co2" and has_wire else None)
-            thickness = min(seam.thickness_1, seam.thickness_2)
-            shape = "V" if thickness >= 5 else "I"
-            rule = None
-            if steel and code and seam.thickness_1 == seam.thickness_2:
-                rules = JointTemplateRule.objects.filter(template__standard="ГОСТ 14771-76", template__revision=1,
-                    process=code, thickness_min__lte=thickness, thickness_max__gte=thickness).select_related("template")
-                rule = rules.filter(template__shape=shape).first() or rules.first()
-            if rule:
-                geometry = create_geometry(seam, "Основной", rule.shape, None, rule)
-            else:
-                root = float(min(D(2), thickness/2)) if shape == "V" else 0
-                angle = 30 if shape == "V" else 0
-                geometry = create_geometry(seam, "Основной", shape,
-                    {"gap": 2 if shape == "V" else .5, "root_1": root, "root_2": root,
-                     "angle_1": angle, "angle_2": angle, "reinforcement": 1.5 if shape == "V" else .5,
-                     "root_reinforcement": .5})
-            card.geometry = geometry
-            for key, value in legacy_card_fields(geometry).items():
-                setattr(card, key, value)
-        card.save()
-        units = list(card.equipment.speed_units.order_by("code")) if card.equipment_id else []
-        unit = next((u for u in units if u.is_angular and seam.seam_diameter), None)
-        unit = unit or next((u for u in units if not u.is_angular), None)
-        if not units and not card.equipment_id:
-            unit = SpeedUnit.objects.filter(code="m_per_h").first()
-        for row in card.passes.all():
-            n = row.no
-            if arc or process == "ebw":
-                if not row.speed_unit_id and row.speed_raw_min is None and row.speed_raw_max is None and row.speed_min is None and row.speed_max is None:
-                    if unit and unit.to_m_per_h:
-                        factor = unit.to_canonical(D(1), seam.seam_diameter)
-                        if factor and factor > 0:
-                            center = D(10+n) + (D((index-301)%5-2)/2 if grouped else D(0))
-                            row.speed_unit = unit
-                            row.speed_raw_min = ((center-D(1))/factor).quantize(D("0.001"))
-                            row.speed_raw_max = ((center+D(1))/factor).quantize(D("0.001"))
-                            row.speed_required = method not in {"tig1", "tig4"}
-            if row.filler_id or (card.filler_id and not row.filler_text):
-                filler = row.filler or card.filler
-                # Проверяем также переопределение присадки на отдельном проходе.
-                if not grouped and method in {"tig1", "tig2", "tig3"} and n == 2 and index % 4 == 0 and not row.filler_id and not row.filler_text and row.filler_diameter is None:
-                    alternative = next((w for w in available if w.pk != filler.pk), None)
-                    if alternative:
-                        row.filler = filler = alternative
-                cls._fill(row, filler_diameter=filler.diameter)
-                if method in {"tig2", "tig3", "mig", "plasma"}:
-                    cls._fill(row, wire_speed_min=D("1.2")+D(n)/10,
-                              wire_speed_max=D("1.8")+D(n)/10)
-            if card.shield_gas_id or method == "tig4":
-                cls._fill(row, gas_flow_min=D(8+n), gas_flow_max=D(12+n))
-            if card.backing_gas_id:
-                cls._fill(row, backing_flow_min=D(3), backing_flow_max=D(5))
-            if card.plasma_gas_id:
-                cls._fill(row, plasma_flow_min=D("0.8"), plasma_flow_max=D("1.2"))
-            if card.welding_mode == WeldingCard.WeldingMode.PULSE and row.current_min is not None and row.current_max is not None:
-                mean = (row.current_min+row.current_max)/2
-                cls._fill(row, pulse_current=(mean*D("1.5")).quantize(D("0.1")),
-                          pause_current=(mean*D("0.5")).quantize(D("0.1")),
-                          pulse_time=D("0.5"), pause_time=D("0.5"))
-            if method == "ebw":
-                cls._fill(row, beam_current=D(20+n))
-            pass_extra = dict(row.extra or {})
-            values = {}
-            if method == "mig":
-                values["voltage_start"] = "18"
-            if method in {"tig2", "tig3"} and card.welding_mode == WeldingCard.WeldingMode.PULSE:
-                values["arc_gap"] = "2"
-            if method == "ebw":
-                values["focus_current"] = "320"
-            if method == "diff":
-                values.update(temperature="850", pressure="5", hold_time="30")
-            for param in params:
-                if param.level == "pass" and param.code in {"osc_amplitude", "osc_speed", "dwell_time"}:
-                    values[param.code] = {"osc_amplitude":"2", "osc_speed":"4", "dwell_time":"0.3"}[param.code]
-            for key, value in values.items():
-                pass_extra.setdefault(key, value)
-            row.extra = pass_extra
-            row.save()
