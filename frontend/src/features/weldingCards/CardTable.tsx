@@ -1,34 +1,66 @@
+import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
+import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import { formatDate } from '@/shared/lib/format'
 import type { WeldingCardListItem } from '@/shared/types/weldingCards'
 import { Badge } from '@/shared/ui/Badge'
 import { Td, Th, Tr } from '@/shared/ui/Table'
 import { materialsText, thicknessText } from './format'
+import { sortCards, type CardSort, type CardSortKey } from './cardSort'
 
-export function CardTable({ items }: { items: WeldingCardListItem[] }) {
+const columns: { key: CardSortKey; label: string; numeric?: boolean; title?: string }[] = [
+  { key: 'cardNo', label: '№ карты' },
+  { key: 'partNumber', label: 'Деталь', title: 'Сортировать по номеру детали' },
+  { key: 'operationNumber', label: 'Операция' },
+  { key: 'seamNumber', label: 'Шов' },
+  { key: 'thickness', label: 'Толщина, мм', numeric: true, title: 'Сортировать по большей толщине сторон, затем по меньшей' },
+  { key: 'materials', label: 'Материалы' },
+  { key: 'methodName', label: 'Способ' },
+  { key: 'equipmentName', label: 'Оборудование' },
+  { key: 'passesCount', label: 'Проходов', numeric: true },
+  { key: 'isReleased', label: 'Статус' },
+  { key: 'authorName', label: 'Автор' },
+  { key: 'createdAt', label: 'Создана' },
+]
+
+export function CardTable({ items, sort, onSort }: {
+  items: WeldingCardListItem[]
+  sort: CardSort
+  onSort: (key: CardSortKey) => void
+}) {
   const navigate = useNavigate()
+  const sortedItems = useMemo(() => sortCards(items, sort), [items, sort])
   // Таблица использует область прокрутки CardResultsPanel, а не общий Table.
   // Иначе вложенный overflow-x-auto перехватывает sticky-заголовок.
   return (
     <table className="w-full min-w-[1100px] border-separate border-spacing-0 text-sm">
       <thead className="[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-surface">
         <tr>
-          <Th>№ карты</Th>
-          <Th>Деталь</Th>
-          <Th>Операция</Th>
-          <Th>Шов</Th>
-          <Th className="text-right">Толщина, мм</Th>
-          <Th>Материалы</Th>
-          <Th>Способ</Th>
-          <Th>Оборудование</Th>
-          <Th className="text-right">Проходов</Th>
-          <Th>Статус</Th>
-          <Th>Автор</Th>
-          <Th>Создана</Th>
+          {columns.map(({ key, label, numeric, title }) => {
+            const active = sort.key === key
+            const Icon = active ? (sort.direction === 'asc' ? ArrowUp : ArrowDown) : ArrowUpDown
+            return (
+              <Th
+                key={key}
+                className={numeric ? 'text-right' : ''}
+                aria-sort={active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : undefined}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSort(key)}
+                  title={title ?? `Сортировать: ${label}`}
+                  className={`inline-flex items-center gap-1 rounded-sm transition-colors hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${active ? 'text-primary' : ''}`}
+                >
+                  {label}
+                  <Icon aria-hidden="true" className={`size-3 shrink-0 ${active ? '' : 'opacity-40'}`} />
+                </button>
+              </Th>
+            )
+          })}
         </tr>
       </thead>
       <tbody>
-        {items.map((c) => (
+        {sortedItems.map((c) => (
           <Tr
             key={c.id}
             className="cursor-pointer hover:bg-surface-2/60"

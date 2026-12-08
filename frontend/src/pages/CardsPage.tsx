@@ -13,6 +13,7 @@ import {
 } from '@/features/equipment/queries';
 import { useMaterials } from '@/features/materials/queries';
 import { CardTable } from '@/features/weldingCards/CardTable';
+import { nextCardSort, type CardSort } from '@/features/weldingCards/cardSort';
 import { CardResultsPanel } from '@/features/weldingCards/search/CardResultsPanel';
 import { useParts, useWeldingCards } from '@/features/weldingCards/queries';
 import { plural } from '@/shared/lib/format';
@@ -176,6 +177,7 @@ function parseSearchQuery(
 
 export function CardsPage() {
   const navigate = useNavigate();
+  const [sort, setSort] = useState<CardSort>({ key: 'createdAt', direction: 'desc' });
   const [filters, setFilters] = useState<WeldingCardFilters>(emptyFilters);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
@@ -334,7 +336,7 @@ export function CardsPage() {
         }
       />
     );
-  else body = <CardTable items={list.data} />;
+  else body = <CardTable items={list.data} sort={sort} onSort={(key) => setSort((current) => nextCardSort(current, key))} />;
 
   return (
     <>

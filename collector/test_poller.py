@@ -59,6 +59,20 @@ class PollerLogicTests(TestCase):
         self.assertEqual(s.external_id, f"node-t-{int(T0.timestamp() * 1000)}")
         self.assertIsNone(s.finished_at)
 
+    def test_power_off_does_not_create_arc_from_noise(self):
+        self.p.on_state({**state(arc=True, a=7, v=0), "source_on": False}, self.at(0))
+        self.assertFalse(WeldingSession.objects.exists())
+        self.assertFalse(ArcRun.objects.exists())
+
+    def test_power_off_during_arc_marks_incomplete_and_closes_session(self):
+        self.p.on_state({**state(arc=True, a=100, v=12), "source_on": True}, self.at(0))
+        self.p.on_state({**state(arc=True, a=7, v=0), "source_on": False}, self.at(1))
+        arc = ArcRun.objects.get()
+        self.assertFalse(arc.telemetry_complete)
+        self.assertEqual(arc.finished_at, self.at(1))
+        self.assertEqual(WeldingSession.objects.get().finished_at, self.at(1))
+        self.assertEqual(len(self.sink.rows), 1)
+
     def test_session_mode_is_unspecified_not_routine(self):
         # узел режим не сообщает — «по техпроцессу» без техкарты не пишем
         self.p.on_state(state(), self.at(0))

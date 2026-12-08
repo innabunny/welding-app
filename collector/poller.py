@@ -314,8 +314,9 @@ class NodePoller(threading.Thread):
 
         a = float(st.get("a") or 0)
         v = float(st.get("v") or 0)
-        arc = bool(st.get("arc"))
-        allowed = bool(st.get("allowed"))
+        source_off = st.get("source_on") is False
+        arc = bool(st.get("arc")) and not source_off
+        allowed = bool(st.get("allowed")) and not source_off
         # в базе номера карт хранятся в нижнем регистре, узел шлёт в верхнем
         uid = (st.get("welder") or "").strip().lower()
 
@@ -326,7 +327,9 @@ class NodePoller(threading.Thread):
 
         # ── закрытие сеанса ──
         if self.session is not None:
-            if uid and self.welder_uid and uid != self.welder_uid:
+            if source_off:
+                self.close_session(at, "источник выключен", complete=False)
+            elif uid and self.welder_uid and uid != self.welder_uid:
                 self.close_session(at, "приложили другую карту")
             elif not allowed and not arc:
                 self.close_session(at, "карту убрали")
@@ -350,8 +353,8 @@ class NodePoller(threading.Thread):
             self.close_arc(at)
 
         send_live(self.node_id, {
-            "i": round(a, 1),
-            "u": round(v, 1),
+            "i": round(a if not source_off else 0, 1),
+            "u": round(v if not source_off else 0, 1),
             "arc": arc,
             "sid": self.session.external_id if self.session else "",
             "ts": int(at.timestamp() * 1000),
