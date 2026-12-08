@@ -6,6 +6,7 @@ import { isMethodCode, modeOf, readText, rangeProps, formatOf } from '@/features
 import { num } from '@/features/weldingCards/format'
 import { sheetFieldsFor, type FieldSpec } from '@/shared/config/methodFields'
 import type { WeldingCard, WeldPass } from '@/shared/types/weldingCards'
+import { JointSketchImage } from '@/shared/ui/JointSketchImage'
 import { Panel } from '@/shared/ui/Card'
 import { EmptyState, ErrorState, SkeletonRows } from '@/shared/ui/States'
 import { Table, Th, Td, Tr } from '@/shared/ui/Table'
@@ -71,7 +72,7 @@ function SourceResult({ option, firstOnly }: { option: TechnologyOption; firstOn
       <p className="mt-3 text-xs text-muted">Режим взят целиком из выбранной карты. Применимость к новой детали проверяет технолог.{firstOnly && ' Назначение первого прохода в карте не задано.'}</p>
     </Panel>
     <Panel title="Эскиз соединения" subtitle={`Из карты ${card.cardNo}`} className="min-w-0">
-      {card.grooveSvg ? <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(card.grooveSvg)}`} alt={`Эскиз разделки карты ${card.cardNo}`} className="max-h-64 w-full rounded-control border border-border bg-white object-contain p-2" /> : <EmptyState title="Эскиз не заполнен" description="В исходной карте нет сохранённого эскиза." />}
+      {card.grooveSvg ? <JointSketchImage svg={card.grooveSvg} alt={`Эскиз разделки карты ${card.cardNo}`} className="max-h-64 w-full rounded-control border border-border bg-surface object-contain p-2" /> : <EmptyState title="Эскиз не заполнен" description="В исходной карте нет сохранённого эскиза." />}
       <dl className="mt-3 space-y-2 text-sm">
         {([['Разделка', card.grooveType === 'I' ? 'Без скоса' : card.grooveType === 'V' ? 'V-образная' : card.grooveType], ['Угол', card.grooveAngle == null ? '' : `${num(card.grooveAngle)}°`], ['Зазор', card.grooveGap == null ? '' : `${num(card.grooveGap)} мм`], ['Притупление', card.grooveRoot == null ? '' : `${num(card.grooveRoot)} мм`], ['Ширина шва f', card.grooveWidth == null ? '' : `${num(card.grooveWidth)} мм`], ['Усиление', card.grooveCap == null ? '' : `${num(card.grooveCap)} мм`], ['Обратное усиление', card.grooveRootCap == null ? '' : `${num(card.grooveRootCap)} мм`]]).filter(([, value]) => value).map(([label, value]) => <div key={label} className="flex justify-between gap-3"><dt className="text-muted">{label}</dt><dd className="font-medium">{value}</dd></div>)}
       </dl>

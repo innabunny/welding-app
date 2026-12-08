@@ -53,7 +53,7 @@ class ReadOnlyNormativeAdmin(admin.ModelAdmin):
 
 @admin.register(JointTemplate)
 class JointTemplateAdmin(ReadOnlyNormativeAdmin):
-    list_display = ('standard', 'designation', 'revision', 'joint_type', 'shape', 'source_edition')
+    list_display = ('standard', 'designation', 'revision', 'joint_type', 'preparation', 'weld_character', 'source_tables', 'shape')
     list_filter = ('standard', 'joint_type', 'shape')
     search_fields = ('standard', 'designation')
 

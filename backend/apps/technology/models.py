@@ -162,7 +162,10 @@ class JointTemplate(models.Model):
     designation = models.CharField(max_length=40)
     revision = models.PositiveIntegerField(default=1)
     joint_type = models.CharField(max_length=50)
-    shape = models.CharField(max_length=20)
+    shape = models.CharField(max_length=20, blank=True)
+    preparation = models.CharField(max_length=160, blank=True)
+    weld_character = models.CharField(max_length=100, blank=True)
+    source_tables = models.JSONField(default=list, blank=True)
     source_edition = models.CharField(max_length=100, blank=True)
 
     class Meta:
@@ -178,13 +181,19 @@ class JointTemplateRule(models.Model):
     thickness_min = models.DecimalField(max_digits=7, decimal_places=2)
     thickness_max = models.DecimalField(max_digits=7, decimal_places=2)
     source_table = models.PositiveSmallIntegerField()
+    shape_override = models.CharField(max_length=20, blank=True, default='')
     parameters = models.JSONField()
 
     class Meta:
         constraints = [
             models.CheckConstraint(condition=models.Q(thickness_min__gt=0, thickness_max__gte=models.F('thickness_min')), name='joint_rule_valid_thickness'),
-            models.UniqueConstraint(fields=['template','process','thickness_min','thickness_max'], name='joint_rule_range_unique'),
+            models.UniqueConstraint(fields=['template','process','thickness_min','thickness_max','source_table'], name='joint_rule_range_unique'),
         ]
+
+
+    @property
+    def shape(self):
+        return self.shape_override or self.template.shape
 
 
 class JointGeometry(models.Model):

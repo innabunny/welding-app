@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, type TextareaHTMLAttributes } from 'react'
+import { useContext, useLayoutEffect, useRef, type TextareaHTMLAttributes } from 'react'
 import { cn } from '@/shared/lib/cn'
+import { FieldRequired } from './FieldRequired'
 
 interface Props extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'value'> {
   value: string
@@ -13,6 +14,7 @@ interface Props extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'value
  * прокручивается само — иначе длинный текст раздвинет модалку.
  */
 export function AutoTextarea({ value, invalid, counter, maxLength, className, ...rest }: Props) {
+  const required = useContext(FieldRequired)
   const ref = useRef<HTMLTextAreaElement>(null)
 
   useLayoutEffect(() => {
@@ -31,6 +33,7 @@ export function AutoTextarea({ value, invalid, counter, maxLength, className, ..
         rows={3}
         value={value}
         maxLength={maxLength}
+        aria-required={required || undefined}
         aria-invalid={invalid || undefined}
         className={cn(
           'max-h-[240px] min-h-[84px] w-full resize-none rounded-control border bg-surface px-3 py-2 text-sm text-text',

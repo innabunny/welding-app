@@ -1,4 +1,5 @@
-from django.db.models import Q
+from django.db.models import Q, Prefetch
+from django.shortcuts import get_object_or_404
 from django.db.models.deletion import ProtectedError
 from rest_framework import mixins, viewsets, permissions
 from rest_framework.decorators import action
@@ -6,7 +7,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from apps.accounts.permissions import IsTechnologyEditor
 from .geometry import SUPPORTED_SHAPES, schematic_svg
-from .models import JointTemplate, JointGeometry, Part, Operation, SeamSpec
+from .models import JointTemplate, JointTemplateRule, JointGeometry, Part, Operation, SeamSpec
 from .serializers import JointTemplateSerializer, JointGeometrySerializer, PartSerializer, PartDetailSerializer, OperationSerializer, SeamSpecSerializer
 
 
@@ -78,8 +79,17 @@ class SeamSpecViewSet(ProtectedDeleteMixin, viewsets.ModelViewSet):
 
 class JointTemplateViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
-    queryset = JointTemplate.objects.prefetch_related('rules').order_by('standard', 'designation', 'revision')
+    queryset = JointTemplate.objects.prefetch_related(Prefetch('rules', queryset=JointTemplateRule.objects.select_related('template').order_by('process', 'thickness_min'))).order_by('standard', 'designation', 'revision')
     serializer_class = JointTemplateSerializer
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        seam = self.request.query_params.get('seam')
+        if seam:
+            if not seam.isascii() or not seam.isdecimal() or len(seam) > 18 or int(seam) <= 0:
+                raise ValidationError({'seam': 'Ожидается ID шва'})
+            context['seam'] = get_object_or_404(SeamSpec.objects.select_related('material_1__group', 'material_2__group'), pk=int(seam))
+        return context
 
 
 class JointGeometryViewSet(mixins.CreateModelMixin, viewsets.ReadOnlyModelViewSet):

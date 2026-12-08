@@ -2,6 +2,7 @@ import { Check, ChevronDown, Search } from 'lucide-react'
 import {
   Children,
   isValidElement,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -11,6 +12,7 @@ import {
   type ReactNode,
 } from 'react'
 import { cn } from '@/shared/lib/cn'
+import { FieldRequired } from './FieldRequired'
 
 interface Option {
   value: string
@@ -79,6 +81,7 @@ export function Select({
   'aria-label': ariaLabel,
   'aria-describedby': describedBy,
 }: SelectProps) {
+  const required = useContext(FieldRequired)
   const autoId = useId()
   const triggerId = id ?? autoId
   const listId = `${autoId}-list`
@@ -253,6 +256,7 @@ export function Select({
         aria-activedescendant={open && !searchable && active >= 0 ? `${listId}-${active}` : undefined}
         aria-label={ariaLabel}
         aria-describedby={describedBy}
+        aria-required={required || undefined}
         aria-invalid={invalid || undefined}
         disabled={disabled}
         onClick={() => (open ? closeList() : openList())}

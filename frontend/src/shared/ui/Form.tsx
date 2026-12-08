@@ -1,5 +1,6 @@
-import { useId, type InputHTMLAttributes, type ReactNode } from 'react'
+import { useContext, useId, type InputHTMLAttributes, type ReactNode } from 'react'
 import { cn } from '@/shared/lib/cn'
+import { FieldRequired } from './FieldRequired'
 
 const control =
   'h-9 w-full rounded-control border bg-surface px-3 text-sm text-text placeholder:text-muted ' +
@@ -27,7 +28,7 @@ export function Field({ label, error, hint, required, className, children }: Fie
         {label}
         {required && <span className="text-danger"> *</span>}
       </label>
-      {children(id, note ? noteId : undefined)}
+      <FieldRequired.Provider value={Boolean(required)}>{children(id, note ? noteId : undefined)}</FieldRequired.Provider>
       {note && (
         <p id={noteId} className={cn('text-xs', error ? 'text-danger' : 'text-muted')}>
           {note}
@@ -42,8 +43,10 @@ interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 }
 
 export function Input({ invalid, className, ...rest }: InputProps) {
+  const required = useContext(FieldRequired)
   return (
     <input
+      aria-required={required || undefined}
       aria-invalid={invalid || undefined}
       className={cn(control, invalid ? 'border-danger' : 'border-border', className)}
       {...rest}

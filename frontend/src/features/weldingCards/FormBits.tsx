@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from 'react'
 import { cn } from '@/shared/lib/cn'
 import { DecimalInput } from '@/shared/ui/DecimalInput'
+import { FieldRequired } from '@/shared/ui/FieldRequired'
 import type { DecimalFormat } from './fields'
 import { rangeError } from './format'
 
@@ -8,6 +9,7 @@ interface BoxProps {
   label: string
   unit?: string
   required?: boolean
+  requiredOnRelease?: boolean
   error?: string
   /** Серый поясняющий текст — отдельной строкой под сообщением, не вместо него */
   note?: ReactNode
@@ -19,9 +21,11 @@ interface BoxProps {
  * Подпись, поле и строка сообщения. Строка под ошибку всегда занимает
  * место, поэтому появившаяся ошибка не двигает соседей по сетке.
  */
-export function FieldBox({ label, unit, required, error, note, className, children }: BoxProps) {
+export function FieldBox({ label, unit, required, requiredOnRelease, error, note, className, children }: BoxProps) {
   const id = useId()
   const errorId = `${id}-error`
+  const noteId = `${id}-note`
+  const describedBy = [error && errorId, note && noteId].filter(Boolean).join(' ') || undefined
   return (
     // min-w-0 и колонка minmax(0,1fr): поле сжимается до своей колонки,
     // а не растягивает её под длинное содержимое.
@@ -38,12 +42,13 @@ export function FieldBox({ label, unit, required, error, note, className, childr
         {label}
         {unit && <span className="font-normal">, {unit}</span>}
         {required && <span className="text-danger"> *</span>}
+        {requiredOnRelease && <span className="text-danger" aria-label="Обязательно при выпуске"> **</span>}
       </label>
-      {children(id, error ? errorId : undefined)}
+      <FieldRequired.Provider value={Boolean(required)}>{children(id, describedBy)}</FieldRequired.Provider>
       <p id={errorId} role={error ? 'alert' : undefined} className="min-h-[17px] text-xs leading-[17px] text-danger">
         {error}
       </p>
-      {note && <div className="-mt-1 text-xs text-muted">{note}</div>}
+      {note && <div id={noteId} className="-mt-1 text-xs text-muted">{note}</div>}
     </div>
   )
 }
@@ -65,7 +70,7 @@ interface RangeProps {
 export function RangeField({ label, unit, format, min, max, onChange, serverError, disabled, className }: RangeProps) {
   const error = rangeError(min, max) ?? serverError
   return (
-    <FieldBox label={label} unit={unit} error={error} className={className}>
+    <FieldBox label={label} unit={unit} error={error} note={format.places > 0 ? `Точка или запятая · до ${format.places} ${format.places === 1 ? 'знака' : 'знаков'}` : 'Целое число'} className={className}>
       {(id, describedBy) => (
         <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
           <DecimalInput
@@ -76,6 +81,7 @@ export function RangeField({ label, unit, format, min, max, onChange, serverErro
             invalid={Boolean(error)}
             disabled={disabled}
             {...format}
+            hideFormatHint
             value={min}
             onChange={(v) => onChange(v, max)}
           />
@@ -89,6 +95,7 @@ export function RangeField({ label, unit, format, min, max, onChange, serverErro
             invalid={Boolean(error)}
             disabled={disabled}
             {...format}
+            hideFormatHint
             value={max}
             onChange={(v) => onChange(min, v)}
           />

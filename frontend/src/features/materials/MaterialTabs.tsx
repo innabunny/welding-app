@@ -11,6 +11,7 @@ import type {
 } from '@/shared/types/materials'
 import { Badge } from '@/shared/ui/Badge'
 import { Button, IconButton } from '@/shared/ui/Button'
+import { DecimalInput } from '@/shared/ui/DecimalInput'
 import { Field, Input, Select } from '@/shared/ui/Form'
 import { FormModal, type Editing, type Errors } from '@/shared/ui/FormModal'
 import { Table, Td, Th, Tr } from '@/shared/ui/Table'
@@ -179,14 +180,14 @@ export function MaterialsTab({ search, onSearch, canEdit }: TabProps) {
             </Field>
             <Field label="Предел прочности, кгс/мм²" error={errors.tensileStrength}>
               {(id, described) => (
-                <Input
+                <DecimalInput
                   id={id}
                   aria-describedby={described}
                   invalid={Boolean(errors.tensileStrength)}
-                  value={draft.tensileStrength ?? ''}
-                  inputMode="decimal"
-                  className="font-mono"
-                  onChange={(e) => update({ tensileStrength: e.target.value })}
+                  digits={6}
+                  places={1}
+                  value={draft.tensileStrength}
+                  onChange={(value) => update({ tensileStrength: value })}
                 />
               )}
             </Field>
@@ -387,14 +388,14 @@ export function FillerMaterialsTab({ search, onSearch, canEdit }: TabProps) {
             </Field>
             <Field label="Диаметр, мм" error={errors.diameter}>
               {(id, described) => (
-                <Input
+                <DecimalInput
                   id={id}
                   aria-describedby={described}
                   invalid={Boolean(errors.diameter)}
-                  value={draft.diameter ?? ''}
-                  inputMode="decimal"
-                  className="font-mono"
-                  onChange={(e) => update({ diameter: e.target.value })}
+                  digits={4}
+                  places={1}
+                  value={draft.diameter}
+                  onChange={(value) => update({ diameter: value })}
                 />
               )}
             </Field>

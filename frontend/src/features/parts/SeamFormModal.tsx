@@ -100,7 +100,7 @@ function SeamFields({ draft, update, errors, materials, loading }: FieldsProps) 
             />
           )}
         </Field>
-        <Field label="Тип соединения" error={errors.jointType}>
+        <Field label="Тип соединения" error={errors.jointType} hint="Необходимо для построения эскиза в технологической карте">
           {(id, describedBy) => (
             <Select
               id={id}
@@ -136,7 +136,7 @@ function SeamFields({ draft, update, errors, materials, loading }: FieldsProps) 
           <Field label="Материал" required={n === 1} error={errors[`material${n}Id`]}>
             {(id, describedBy) => materialSelect(`material${n}Id`, id, describedBy)}
           </Field>
-          <Field label="Толщина, мм" required={n === 1} error={errors[`thickness${n}`]}>
+          <Field label="Толщина, мм" required={n === 1} error={errors[`thickness${n}`]} hint={n === 2 ? "Необходима для построения эскиза" : undefined}>
             {(id, describedBy) => (
               <DecimalInput
                 id={id}

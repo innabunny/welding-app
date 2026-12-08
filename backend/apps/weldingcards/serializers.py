@@ -9,7 +9,7 @@ from apps.materials.models import FillerMaterial, GasFlux
 from apps.methods.models import WeldingMethod
 from apps.technology.models import Operation, JointGeometry, SeamSpec
 from apps.technology.serializers import JointGeometrySerializer
-from apps.technology.geometry import section_svg
+from apps.technology.geometry import PARAMETER_LABELS, finished_parameters, section_svg
 from apps.technology.geometry_service import gas_category, legacy_card_fields, seam_context
 
 from .models import WeldingCard, WeldPass
@@ -267,6 +267,11 @@ class WeldingCardSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'geometry_id': 'Геометрия относится к другому соединению'})
         if any(geometry.context.get(k) != v for k,v in seam_context(seam).items()):
             raise serializers.ValidationError({'geometry_id': 'Исходные данные шва изменились. Создайте новую геометрию.'})
+        if data.get('is_released'):
+            keys = finished_parameters(geometry.shape)
+            missing = [PARAMETER_LABELS[key][0].lower() for key in keys if geometry.parameters.get(key) is None]
+            if missing:
+                raise serializers.ValidationError({'geometry_id': 'Для выпуска заполните размеры готового шва: ' + ', '.join(missing)})
         if geometry.rule_id:
             process = geometry.context['normative']['process']
             method = data.get('method', getattr(instance, 'method', None))
@@ -433,10 +438,7 @@ def revision_changes(previous, current, extra_labels):
 
     compare(previous, current)
     if current.geometry_id != previous.geometry_id and current.geometry_id:
-        labels = {'gap': 'Зазор', 'angle_1': 'Угол скоса 1', 'angle_2': 'Угол скоса 2',
-                  'root_1': 'Притупление 1', 'root_2': 'Притупление 2', 'weld_width': 'Полная ширина шва',
-                  'reinforcement': 'Усиление', 'root_reinforcement': 'Обратное усиление',
-                  'leg_1': 'Катет 1', 'leg_2': 'Катет 2', 'overlap': 'Нахлёст'}
+        labels = {key: label for key, (label, _) in PARAMETER_LABELS.items()}
         old = previous.geometry.parameters if previous.geometry_id else {}
         for key, label in labels.items():
             add(label, old.get(key), current.geometry.parameters.get(key), field=f'geometry.{key}')

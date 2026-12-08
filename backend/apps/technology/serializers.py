@@ -6,8 +6,8 @@ from rest_framework import serializers
 from rest_framework.validators import UniqueTogetherValidator
 
 from .models import JointTemplate, JointTemplateRule, JointGeometry, Operation, Part, SeamSpec
-from .geometry import GeometryError, SUPPORTED_SHAPES, section_svg
-from .geometry_service import create_geometry, prepare_geometry
+from .geometry import GeometryError, SUPPORTED_SHAPES, section_svg, suggested_parameters
+from .geometry_service import create_geometry, prepare_geometry, validate_rule_context, resolved_rule_parameters
 from apps.materials.models import Material
 
 
@@ -187,9 +187,39 @@ class PartDetailSerializer(PartSerializer):
         fields = PartSerializer.Meta.fields + ["seams", "operations"]
 
 class JointTemplateRuleSerializer(serializers.ModelSerializer):
+    applicable = serializers.SerializerMethodField()
+    shape = serializers.CharField(read_only=True)
+    suggested_parameters = serializers.SerializerMethodField()
+    parameters = serializers.SerializerMethodField()
+
+    def get_parameters(self, obj):
+        seam = self.context.get('seam')
+        if seam is not None and self.get_applicable(obj):
+            return resolved_rule_parameters(seam, obj)
+        return obj.parameters
+
+    def get_applicable(self, obj):
+        seam = self.context.get('seam')
+        if seam is None:
+            return None
+        try:
+            validate_rule_context(seam, obj.shape, obj)
+        except GeometryError:
+            return False
+        return True
+
+    def get_suggested_parameters(self, obj):
+        seam = self.context.get('seam')
+        if not self.get_applicable(obj):
+            return None
+        try:
+            return suggested_parameters(obj.shape, seam.thickness_1, seam.thickness_2, resolved_rule_parameters(seam, obj))
+        except GeometryError:
+            return None
+
     class Meta:
         model = JointTemplateRule
-        fields = ['id', 'process', 'thickness_min', 'thickness_max', 'source_table', 'parameters']
+        fields = ['id', 'shape', 'process', 'thickness_min', 'thickness_max', 'source_table', 'parameters', 'applicable', 'suggested_parameters']
 
 
 class JointTemplateSerializer(serializers.ModelSerializer):
@@ -197,7 +227,7 @@ class JointTemplateSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = JointTemplate
-        fields = ['id', 'standard', 'designation', 'revision', 'joint_type', 'shape', 'source_edition', 'rules']
+        fields = ['id', 'standard', 'designation', 'revision', 'joint_type', 'shape', 'preparation', 'weld_character', 'source_tables', 'source_edition', 'rules']
 
 
 class JointGeometrySerializer(serializers.ModelSerializer):

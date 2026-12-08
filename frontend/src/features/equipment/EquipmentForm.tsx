@@ -217,7 +217,6 @@ function EquipmentFormBody({ id, initial, formId, onSaved, onPendingChange }: Fo
               aria-describedby={described}
               invalid={Boolean(errors.nodeIp)}
               value={draft.nodeIp ?? ''}
-              inputMode="decimal"
               placeholder="192.168.0.10"
               className="font-mono"
               onChange={(e) => update({ nodeIp: e.target.value })}

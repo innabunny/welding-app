@@ -434,7 +434,7 @@ class Command(BaseCommand):
                     process=code, thickness_min__lte=thickness, thickness_max__gte=thickness).select_related("template")
                 rule = rules.filter(template__shape=shape).first() or rules.first()
             if rule:
-                geometry = create_geometry(seam, "Основной", rule.template.shape, None, rule)
+                geometry = create_geometry(seam, "Основной", rule.shape, None, rule)
             else:
                 root = float(min(D(2), thickness/2)) if shape == "V" else 0
                 angle = 30 if shape == "V" else 0

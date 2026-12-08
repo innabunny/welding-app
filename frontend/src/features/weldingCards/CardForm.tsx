@@ -21,7 +21,7 @@ import { PassCard } from './PassCard'
 import { useCardRevisions, useCreateCardRevision, useOperation, useOperations, useSaveWeldingCard, useSeam } from './queries'
 import { RevisionHistory } from './RevisionHistory'
 import { SimilarPanel } from './SimilarPanel'
-import { GrooveEditor } from './groove/GrooveEditor'
+import { GrooveEditor, geometryRequiredErrors } from './groove/GrooveEditor'
 
 interface Props {
   /** Сохранённая карта; undefined — новая */
@@ -95,7 +95,10 @@ export function CardForm({ card, preset }: Props) {
     setDraft((prev) => ({ ...prev, ...patch }))
     setLocalErrors((prev) => {
       const next = { ...prev }
-      for (const key of Object.keys(patch)) delete next[key]
+      for (const key of Object.keys(patch)) {
+        delete next[key]
+        for (const field of Object.keys(next)) if (field.startsWith(`${key}.`)) delete next[field]
+      }
       return next
     })
   }
@@ -145,6 +148,7 @@ export function CardForm({ card, preset }: Props) {
     if (!draft.methodId) found.methodId = 'Выберите способ сварки'
     else if (!method) found.methodId = 'Для этого способа нет описи полей'
     if (mode === 'pulse' && !pulseAllowed) found.weldingMode = 'У установки нет импульсного режима'
+    if (draft.geometryInput) Object.assign(found, geometryRequiredErrors(draft.geometryInput, release))
     if (method) {
       const ranges = editableFieldsFor(method, 'pass', mode).filter((f) => f.range)
       const bad = draft.passes.some(
@@ -158,6 +162,7 @@ export function CardForm({ card, preset }: Props) {
       )
       if (bad) found.passes = 'Исправьте ошибки в проходах'
     }
+    if (Object.keys(found).some((key) => key.startsWith('geometryInput.'))) found.geometryInput = 'Заполните обязательные размеры геометрии'
     setLocalErrors(found)
     if (Object.keys(found).length > 0 || !method) return
 

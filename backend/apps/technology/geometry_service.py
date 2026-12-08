@@ -3,8 +3,8 @@ from decimal import Decimal
 from django.db import transaction
 from django.db.models import Max
 
-from .geometry import (GeometryError, JOINT_SHAPES, PARAMETER_LABELS, build_section,
-                       dimension_range, format_dimension, section_svg)
+from .geometry import (GeometryError, JOINT_SHAPES, FILLET_SHAPES, LAP_SHAPES, OFFSET_SHAPES, PERPENDICULAR_SHAPES, FLANGE_SHAPES, SMALL_OFFSET_SHAPES, PARAMETER_LABELS, build_section,
+                       dimension_range, format_dimension, section_svg, suggested_parameters)
 from .models import JointGeometry, SeamSpec
 
 
@@ -16,33 +16,83 @@ def seam_context(seam):
     return {field: snapshot(getattr(seam, field)) for field in fields}
 
 
+def validate_rule_context(seam, shape, rule):
+    if JOINT_SHAPES.get(rule.template.joint_type.strip().casefold()) != JOINT_SHAPES.get(seam.joint_type.strip().casefold()):
+        raise GeometryError('Тип соединения не соответствует нормативному шаблону')
+    if rule.template.standard == 'ГОСТ 14771-76' and not all(
+        m and m.group_id and m.group.code == 'Стали и никелевые сплавы'
+        for m in (seam.material_1, seam.material_2)
+    ):
+        raise GeometryError('ГОСТ 14771-76: применимость к материалам не подтверждена справочником')
+    if shape != rule.shape:
+        raise GeometryError('Форма не соответствует шаблону')
+    s1, s2 = seam.thickness_1, seam.thickness_2
+    if s1 is None or s2 is None:
+        raise GeometryError('Укажите обе толщины')
+    if shape in FLANGE_SHAPES:
+        thickness = s1 if shape in ('flange_both','flange_down') else s2
+        other = s2 if shape in ('flange_both','flange_down') else s1
+        minimum = Decimal('.8') if shape == 'flange_down' else thickness/2 if shape == 'corner_flange_down' else Decimal('.5')
+        if other < minimum or not rule.thickness_min <= thickness <= rule.thickness_max:
+            raise GeometryError('Толщины не соответствуют строке нормативной таблицы отбортовки')
+    elif shape in SMALL_OFFSET_SHAPES:
+        if s1 < Decimal('.8') or not rule.thickness_min <= s2 <= rule.thickness_max:
+            raise GeometryError('Толщины не соответствуют строке нормативной таблицы')
+    elif shape in PERPENDICULAR_SHAPES:
+        if s1 < s2/2 or not rule.thickness_min <= s2 <= rule.thickness_max:
+            raise GeometryError('Толщина детали 1 должна быть не меньше половины толщины детали 2; толщина детали 2 должна соответствовать нормативной строке')
+    elif shape in FILLET_SHAPES:
+        if s1 < Decimal('0.8') or (shape in LAP_SHAPES and s1 < s2) or not rule.thickness_min <= s2 <= rule.thickness_max:
+            raise GeometryError('Толщины не соответствуют строке нормативной таблицы')
+    elif s1 != s2 or not rule.thickness_min <= s1 <= rule.thickness_max:
+        raise GeometryError('Толщины не соответствуют строке нормативной таблицы')
+
+
+def resolved_rule_parameters(seam, rule):
+    limits = {key: dict(value) for key, value in rule.parameters.items()}
+    if rule.shape in OFFSET_SHAPES:
+        limits['edge_offset'].update(minimum=float(seam.thickness_2)/2, maximum=float(seam.thickness_2))
+    for spec in limits.values():
+        if 'minimum_thickness_factor' in spec:
+            spec['minimum'] = float(seam.thickness_1) * spec['minimum_thickness_factor']
+        for field in ('nominal','minimum','maximum','suggested','referenceMinimum','referenceMaximum'):
+            for key, thickness in (('s1',seam.thickness_1),('s2',seam.thickness_2),('sum',seam.thickness_1+seam.thickness_2)):
+                factor = spec.get(field+'_factor_'+key)
+                if factor is not None:
+                    spec[field] = round(float(thickness)*factor+spec.get(field+'_constant',0),2)
+        for source,target in (('referenceMinimum','reference_minimum'),('referenceMaximum','reference_maximum')):
+            if source in spec:
+                spec[target] = spec.pop(source)
+    return limits
+
+
 def prepare_geometry(seam, shape, parameters, rule=None):
     joint = seam.joint_type.strip().casefold()
     if shape not in JOINT_SHAPES.get(joint, ()):
         raise GeometryError('Форма не соответствует типу соединения шва')
     if rule:
-        if JOINT_SHAPES.get(rule.template.joint_type.strip().casefold()) != JOINT_SHAPES.get(joint):
-            raise GeometryError('Тип соединения не соответствует нормативному шаблону')
-        if rule.template.standard == 'ГОСТ 14771-76' and not all(
-            m and m.group_id and m.group.code == 'Стали и никелевые сплавы'
-            for m in (seam.material_1, seam.material_2)
-        ):
-            raise GeometryError('ГОСТ 14771-76: применимость к материалам не подтверждена справочником')
-        if shape != rule.template.shape:
-            raise GeometryError('Форма не соответствует шаблону')
-        if (seam.thickness_1 is None or seam.thickness_2 is None or
-                seam.thickness_1 != seam.thickness_2 or
-                not rule.thickness_min <= seam.thickness_1 <= rule.thickness_max):
-            raise GeometryError('Толщины не соответствуют строке нормативной таблицы')
+        validate_rule_context(seam, shape, rule)
         if parameters is None:
-            parameters = {key: limits.get('nominal') for key, limits in rule.parameters.items()}
+            parameters = suggested_parameters(shape, seam.thickness_1, seam.thickness_2, resolved_rule_parameters(seam, rule))
     section = build_section(shape, seam.thickness_1, seam.thickness_2, parameters)
     if rule:
+        if shape in OFFSET_SHAPES and section['parameters']['edge_offset'] <= float(seam.thickness_2)/2:
+            raise GeometryError('Смещение n должно быть больше половины толщины детали 2 (табл. 32/35)')
+        if shape in FILLET_SHAPES:
+            s = float(min(seam.thickness_1, seam.thickness_2))
+            limit = 3 if s <= 3 else 1.2*s
+            for first, second in (('leg_1','leg_2'),('leg_3','leg_4')):
+                a,b = section['parameters'].get(first),section['parameters'].get(second)
+                if a is not None and b is not None and min(a,b) > limit + 1e-8:
+                    raise GeometryError(f'Расчётный катет K: не более {format_dimension(limit)} мм (ГОСТ 14771-76, п. 8)')
+        all_limits = resolved_rule_parameters(seam, rule)
         for key, value in section['parameters'].items():
-            limits = rule.parameters[key]
+            if shape in FILLET_SHAPES and key in ('angle_1', 'angle_2', 'root_1', 'root_2', 'weld_width', 'reinforcement', 'root_reinforcement'):
+                continue
+            limits = all_limits[key]
             minimum, maximum = limits.get('minimum'), limits.get('maximum')
-            if value is not None and ((minimum is not None and value < minimum) or
-                                      (maximum is not None and value > maximum)):
+            if value is not None and ((minimum is not None and value < minimum-1e-8) or
+                                      (maximum is not None and value > maximum+1e-8)):
                 label, unit = PARAMETER_LABELS[key]
                 allowed = dimension_range(minimum, maximum, unit)
                 reference = f'{rule.template.standard}, {rule.template.designation}, табл. {rule.source_table}'
