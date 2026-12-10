@@ -111,20 +111,72 @@ class PollerLogicTests(TestCase):
         first, second = ArcRun.objects.order_by("started_at")
         self.assertEqual([(r[0], r[4]) for r in self.sink.rows], [(first.id, 150.0), (second.id, 90.0)])
 
-    def test_idle_closes_session_and_lying_card_does_not_reopen_it(self):
-        idle = poller.SESSION_IDLE_SECONDS
+    def test_server_waits_for_actual_revocation_even_after_ten_minutes(self):
         self.p.on_state(state(), self.at(0))
         self.p.on_state(state(arc=True, a=150, v=12), self.at(1))
         self.p.on_state(state(), self.at(2))
-        self.p.on_state(state(), self.at(3 + idle))
-        self.assertIsNotNone(WeldingSession.objects.get().finished_at)
+        self.p.on_state(state(), self.at(603))
+        self.assertIsNone(WeldingSession.objects.get().finished_at)
+        self.p.on_state(state(allowed=False), self.at(604))
+        s = WeldingSession.objects.get()
+        self.assertEqual(s.finished_at, self.at(604))
+        self.assertEqual(s.end_reason, WeldingSession.EndReason.UNKNOWN)
+        self.p.on_state(state(), self.at(605))
+        self.assertEqual(WeldingSession.objects.count(), 2)
 
-        # карта так и лежит — нового сеанса нет
-        self.p.on_state(state(), self.at(4 + idle))
+    def test_monitoring_without_rfid_starts_at_arc_and_ends_on_power_off(self):
+        self.p.on_state(state(allowed=False), self.at(0))
+        self.assertFalse(WeldingSession.objects.exists())
+        self.p.on_state(state(allowed=False, arc=True, a=100, v=12), self.at(5))
+        self.p.on_state(state(allowed=False), self.at(8))
+        self.p.on_state(state(allowed=False), self.at(800))
+        s = WeldingSession.objects.get()
+        self.assertEqual(s.started_at, self.at(5))
+        self.assertIsNone(s.welder)
+        self.assertEqual(s.mode, WeldingSession.Mode.TRIAL)
+        self.assertIsNone(s.finished_at)
+        self.p.on_state({**state(allowed=False), "source_on": False}, self.at(801))
+        s.refresh_from_db()
+        self.assertEqual(s.finished_at, self.at(801))
+        self.assertEqual(s.end_reason, WeldingSession.EndReason.SOURCE_OFF)
+
+    def test_invalid_or_unknown_source_does_not_open_anonymous_session(self):
+        self.p.on_state({**state(allowed=False, arc=True), "source_on": None}, self.at(0))
+        self.p.on_state({**state(allowed=False, arc=True), "source_on": True,
+                         "sample_valid": False}, self.at(1))
+        self.assertFalse(WeldingSession.objects.exists())
+        self.assertFalse(ArcRun.objects.exists())
+
+    def test_accepted_fresh_tap_and_revocation_records_logout(self):
+        self.p.on_state({**state(), "tap_seq": 1}, self.at(0))
+        self.p.on_state({**state(allowed=False), "tap_seq": 2, "tap_uid": "0080A182",
+                         "tap_ok": True, "tap_age": 0.1}, self.at(1))
+        s = WeldingSession.objects.get()
+        self.assertEqual(s.end_reason, WeldingSession.EndReason.LOGOUT)
+        self.assertEqual(s.finished_at, self.at(1))
+
+    def test_tap_during_arc_does_not_close_session_by_itself(self):
+        self.p.on_state({**state(arc=True), "tap_seq": 1}, self.at(0))
+        self.p.on_state({**state(arc=True), "tap_seq": 2, "tap_uid": "0080A182",
+                         "tap_ok": True, "tap_age": 0}, self.at(1))
+        self.assertIsNone(WeldingSession.objects.get().finished_at)
+        self.assertEqual(ArcRun.objects.count(), 1)
+
+    def test_restore_does_not_create_new_session_with_same_authorization(self):
+        self.p.on_state(state(), self.at(0))
+        original = self.p.session.id
+        self.p = NodePoller("node-t", "127.0.0.1", self.sink)
+        self.p.restore_session()
+        self.p.on_state(state(), self.at(20))
+        self.assertEqual(self.p.session.id, original)
         self.assertEqual(WeldingSession.objects.count(), 1)
-        # загорелась дуга — новый сеанс
-        self.p.on_state(state(arc=True, a=150, v=12), self.at(5 + idle))
-        self.assertEqual(WeldingSession.objects.filter(finished_at__isnull=True).count(), 1)
+
+    def test_loss_of_connection_does_not_close_session(self):
+        self.p.on_state(state(), self.at(0))
+        self.p.on_failure(TimeoutError("нет ответа"))
+        self.assertIsNone(WeldingSession.objects.get().finished_at)
+        self.p.on_state(state(), self.at(60))
+        self.assertEqual(WeldingSession.objects.count(), 1)
 
     def test_card_removed_closes_session_and_runs_analysis(self):
         self.p.on_state(state(), self.at(0))
@@ -138,6 +190,7 @@ class PollerLogicTests(TestCase):
         self.p.on_state(state(uid="11223344"), self.at(5))
         first, second = WeldingSession.objects.order_by("started_at")
         self.assertEqual(first.finished_at, self.at(5))
+        self.assertEqual(first.end_reason, WeldingSession.EndReason.WELDER_CHANGED)
         self.assertIsNone(second.finished_at)
         self.assertIsNone(second.welder)
 

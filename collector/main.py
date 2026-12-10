@@ -213,8 +213,11 @@ class Collector:
         elif data.get("event") == "stop":
             session = WeldingSession.objects.filter(external_id=sid).first()
             if session:
-                session.finished_at = ms_to_dt(data["ts"])
-                session.save(update_fields=["finished_at"])
+                if session.finished_at is not None:
+                    return
+                session.finished_at = max(session.started_at, ms_to_dt(data["ts"]))
+                session.end_reason = WeldingSession.EndReason.UNKNOWN
+                session.save(update_fields=["finished_at", "end_reason"])
                 log.info("сеанс %s закончен", sid)
                 self.analyze_later(session)
                 send_event(data["node"], {"event": "session_stop", "sid": sid})
@@ -343,6 +346,9 @@ class Collector:
             "i": data.get("i"),
             "u": data.get("u"),
             "arc": data.get("arc", False),
+            "source_on": data.get("source_on"),
+            "allowed": data.get("allowed"),
+            "sample_valid": data.get("sample_valid"),
             "sid": data.get("sid", ""),
             "ts": data.get("ts"),
         })

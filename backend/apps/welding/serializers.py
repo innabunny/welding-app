@@ -395,6 +395,7 @@ class WeldingSessionSerializer(serializers.ModelSerializer):
         required=False, allow_null=True,
     )
     mode_display = serializers.CharField(source="get_mode_display", read_only=True)
+    end_reason_display = serializers.SerializerMethodField()
     arcs_count = serializers.IntegerField(source="arcs.count", read_only=True)
 
     # Что варили — только у сварки по техпроцессу. У отработки
@@ -452,7 +453,7 @@ class WeldingSessionSerializer(serializers.ModelSerializer):
             "welder_id", "welder_name",
             "mode", "mode_display",
             "operation_run_id", "route_code_raw", "external_id",
-            "started_at", "finished_at",
+            "started_at", "finished_at", "end_reason", "end_reason_display",
             "arcs_count",
             "card_id", "card_no", "part_number", "serial_no",
             "seam_number", "operation_number",
@@ -461,7 +462,12 @@ class WeldingSessionSerializer(serializers.ModelSerializer):
         ]
         # external_id генерирует измерительный узел; клиенту он нужен,
         # чтобы соотносить WebSocket-показания с конкретным сеансом.
-        read_only_fields = ["welder_name", "external_id"]
+        read_only_fields = ["welder_name", "external_id", "end_reason"]
+
+    def get_end_reason_display(self, obj):
+        if obj.finished_at is None:
+            return ""
+        return obj.get_end_reason_display() or WeldingSession.EndReason.UNKNOWN.label
 
     @staticmethod
     def _arc_seconds(arc, now) -> float:

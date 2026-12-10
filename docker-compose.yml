@@ -103,7 +103,7 @@ services:
  
   collector:
     build: ./collector
-    environment:
+    environment: &collector_environment
       MQTT_HOST: mqtt
       MQTT_PORT: "1883"
       DB_HOST: db
@@ -121,8 +121,6 @@ services:
       # опрос узлов по HTTP: 1 — включён. Узлы и адреса — из справочника
       # оборудования. Задаётся в .env: POLL_NODES=1
       POLL_NODES: "${POLL_NODES:-0}"
-      # сколько без дуги держать сеанс, если карту не убрали
-      POLL_SESSION_IDLE_SECONDS: "${POLL_SESSION_IDLE_SECONDS:-600}"
       # сколько раз в секунду опрашивать узел. Задаётся в .env: POLL_HZ=2
       POLL_HZ: "${POLL_HZ:-2}"
       # через сколько секунд без ответа узел — «нет связи». В .env: POLL_OFFLINE_SECONDS=5
@@ -145,6 +143,26 @@ services:
         condition: service_healthy  
     restart: unless-stopped
 
+
+  source-simulator:
+    profiles: [simulation]
+    build: ./collector
+    command: ["python", "source_simulator.py"]
+    environment: *collector_environment
+    volumes:
+      - ./collector:/app
+      - ./backend:/backend
+    # Имитатор слушает 127.0.0.2:80 внутри сетевого пространства Collector.
+    network_mode: "service:collector"
+    depends_on:
+      collector:
+        condition: service_started
+        restart: true
+      backend:
+        condition: service_started
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 15s
 
   redis:
     restart: unless-stopped

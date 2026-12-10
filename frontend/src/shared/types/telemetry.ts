@@ -115,6 +115,10 @@ export interface LiveTick {
   i: number | null
   u: number | null
   arc: boolean
+  sourceOn?: boolean | null
+  allowed?: boolean | null
+  sampleValid?: boolean | null
+  welderName?: string
 }
 
 export interface SessionStartEvent {

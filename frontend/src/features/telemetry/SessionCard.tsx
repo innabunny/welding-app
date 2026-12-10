@@ -37,6 +37,7 @@ export function SessionCard({ session, now }: { session: WeldingSession; now: nu
           {session.welderName || 'не опознан'}
         </Field>
         <Field label="Режим работы">{modeLabel(session.mode)}</Field>
+        {!open && <Field label="Причина завершения">{session.endReasonDisplay || 'Причина не установлена'}</Field>}
         <Field label="Деталь" mono={byCard && !!session.partNumber}>
           {byCard && session.partNumber ? session.partNumber : 'без привязки'}
         </Field>
@@ -49,7 +50,7 @@ export function SessionCard({ session, now }: { session: WeldingSession; now: nu
       </dl>
       {stale && (
         <p className="mt-3 text-[14px] text-warn">
-          Сеанс открыт дольше смены. Скорее всего, узел не прислал его окончание, и сеанс надо закрыть.
+          Сеанс открыт дольше смены. Проверьте актуальность состояния источника и допуска.
         </p>
       )}
     </section>

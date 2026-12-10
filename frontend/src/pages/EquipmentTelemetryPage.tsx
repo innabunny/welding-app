@@ -1,151 +1,145 @@
-import { ArrowLeft, IdCard, WifiOff } from 'lucide-react'
-import { useRef } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { ArrowLeft, ChevronRight, IdCard, WifiOff } from 'lucide-react'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { useEquipment } from '@/features/equipment/queries'
-import { PostStateChip } from '@/features/telemetry/Badges'
 import { LivePanel } from '@/features/telemetry/LivePanel'
-import { buildPosts } from '@/features/telemetry/posts'
-import { useEquipmentSessions, useNodes } from '@/features/telemetry/queries'
+import { buildPosts, isFresh } from '@/features/telemetry/posts'
+import { useEquipmentSessions, useNodes, useSessionArcs } from '@/features/telemetry/queries'
+import { SourcePowerHistory } from '@/features/telemetry/SourcePowerHistory'
+import { SessionAnalysis } from '@/features/telemetry/SessionAnalysis'
 import { SessionView } from '@/features/telemetry/SessionView'
-import { formatTime, shortName } from '@/features/telemetry/format'
-import { cardTapsPath, activePath } from '@/features/telemetry/routes'
+import { formatDay, formatTime } from '@/features/telemetry/format'
+import { cardTapsPath } from '@/features/telemetry/routes'
 import { SessionList } from '@/features/telemetry/SessionList'
+import { currentSession, sourceState } from '@/features/telemetry/sourceState'
 import { useNow } from '@/features/telemetry/useNow'
 import { useTelemetrySocket } from '@/features/telemetry/useTelemetrySocket'
+import { paths } from '@/layouts/navigation'
 import type { WeldingSession } from '@/shared/types/welding'
+import { cn } from '@/shared/lib/cn'
 import { ErrorState, SkeletonRows } from '@/shared/ui/States'
 
+const tabs = [
+  ['telemetry', 'Телеметрия'],
+  ['sessions', 'История сеансов'],
+  ['history', 'История работы источника'],
+] as const
+const action = 'inline-flex w-fit items-center gap-2 rounded-[6px] px-3 py-1.5 text-sm text-fg2 ring-1 ring-line hover:bg-panel2 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary'
 const newestFirst = (a: WeldingSession, b: WeldingSession) => Date.parse(b.startedAt) - Date.parse(a.startedAt)
 
-/** Экран одного аппарата — по референсу заказчика (docs/telemetry-demo.html) */
 export function EquipmentTelemetryPage() {
   const params = useParams()
-  const navigate = useNavigate()
   const [search, setSearch] = useSearchParams()
-  const sessionTop = useRef<HTMLDivElement>(null)
+  const rawTab = search.get('tab')
+  const tab = rawTab === 'analysis' ? 'sessions' : tabs.find(([value]) => value === rawTab)?.[0] ?? 'telemetry'
   const equipmentId = Number(params.id) || null
   const now = useNow()
-
   const equipment = useEquipment(equipmentId)
   const nodes = useNodes()
   const sessions = useEquipmentSessions(equipmentId)
-  const socket = useTelemetrySocket(equipment.data ? (equipment.data.nodeId ?? undefined) : undefined)
-  if (equipment.isError) return <ErrorState error={equipment.error} onRetry={() => void equipment.refetch()} />
-  if (!equipment.data) return <SkeletonRows rows={5} />
-  const e = equipment.data
-
+  const socket = useTelemetrySocket(equipment.data?.nodeId ?? undefined)
   const list = [...(sessions.data ?? [])].sort(newestFirst)
-  const current = list.find((s) => s.finishedAt === null) ?? null
-  // Сеанс открывается прикладыванием карты, и чаще всего дуги в нём нет.
-  // По умолчанию — идущий сеанс, если в нём уже варят, иначе последний
-  // сеанс со сваркой: приложенная карта не должна убирать график с экрана
-  const fallback = current && current.arcsCount > 0 ? current : (list.find((s) => s.arcsCount > 0) ?? current ?? list[0] ?? null)
-  // выбранный сеанс — в адресе: ссылку на график можно переслать
+  const e = equipment.data
+  const received = e?.nodeId ? socket.ticks[e.nodeId] : null
+  const tick = socket.status === 'open' && isFresh(received, now) ? received : null
+  const current = currentSession(list, tick)
+  const arcs = useSessionArcs(tab === 'telemetry' ? current?.id ?? null : null, tab === 'telemetry' && current !== null)
   const requested = Number(search.get('session')) || null
-  const session = list.find((s) => s.id === requested) ?? fallback
-  // идущий сеанс, который сейчас не на экране — строкой над графиком
-  const elsewhere = current !== null && session !== null && current.id !== session.id ? current : null
+  const selected = tab === 'sessions' && requested !== null ? list.find((s) => s.id === requested) ?? null : null
 
-  const select = (id: number) => {
-    setSearch(
-      (prev) => {
-        const next = new URLSearchParams(prev)
-        next.set('session', String(id))
-        return next
-      },
-      { replace: true },
-    )
-    sessionTop.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  const tabSearch = (value: typeof tabs[number][0]) => {
+    const next = new URLSearchParams(search)
+    if (value === 'telemetry') next.delete('tab')
+    else next.set('tab', value)
+    next.delete('session')
+    return next
+  }
+  const openSession = (id: number, periodId?: number) => {
+    setSearch((prev) => {
+      const next = new URLSearchParams(prev)
+      next.set('tab', 'sessions')
+      next.set('session', String(id))
+      if (periodId !== undefined) next.set('period', String(periodId))
+      return next
+    })
+  }
+  const selectPeriod = (id: number) => {
+    setSearch((prev) => {
+      const next = new URLSearchParams(prev)
+      next.set('period', String(id))
+      return next
+    }, { replace: true })
   }
 
+  if (equipment.isError) return <ErrorState error={equipment.error} onRetry={() => void equipment.refetch()} />
+  if (!e) return <SkeletonRows rows={5} />
   const post = buildPosts({
-    equipment: [e],
-    nodes: nodes.data ?? [],
-    sessions: list,
-    ticks: socket.ticks,
-    pending: [],
-    now,
+    equipment: [e], nodes: nodes.data ?? [], sessions: current ? [current] : [],
+    ticks: tick && e.nodeId ? { [e.nodeId]: tick } : {}, pending: [], now,
   })[0]
-
+  const state = sourceState(tick, current)
+  const nodeLabel = !e.nodeId ? 'Не подключён' : tick ? 'На связи' : nodes.isError ? 'Неизвестно' : post?.node?.isOnline === false ? 'Не в сети' : post?.node?.isOnline ? 'На связи по последнему ответу' : 'Нет данных'
+  const burning = tick?.arc && tick.sampleValid !== false ? arcs.data?.find((a) => a.finishedAt === null) ?? null : null
+  const sessionError = sessions.isError && !sessions.data
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-3">
-        <button
-          type="button"
-          // назад — туда, откуда пришли: со сводки или из списка
-          onClick={() => (window.history.length > 1 ? navigate(-1) : navigate(activePath()))}
-          className="inline-flex w-fit items-center gap-2 rounded-[6px] px-2 py-1.5 text-fg2 ring-1 ring-line hover:bg-panel2 hover:text-fg"
-        >
-          <ArrowLeft className="size-5" aria-hidden />
-          Назад
-        </button>
+        <Link to={paths.telemetry} className={action}>
+          <ArrowLeft className="size-5" aria-hidden /> Назад к телеметрии
+        </Link>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <h1 className="font-cond text-[30px] font-semibold leading-tight text-fg sm:text-[36px]">{e.name}</h1>
-          {post && <PostStateChip status={post.status} size="lg" />}
           {e.nodeId && <span className="font-mono text-[14px] text-muted">{e.nodeId}</span>}
-          {e.nodeId && (
-            <Link
-              to={cardTapsPath({ equipment: e.id })}
-              className="ml-auto inline-flex items-center gap-2 rounded-[6px] px-3 py-1.5 text-[14px] text-fg2 ring-1 ring-line hover:bg-panel2 hover:text-fg"
-            >
-              <IdCard className="size-4" aria-hidden />
-              Журнал карт
-            </Link>
-          )}
+          {e.nodeId && <Link to={cardTapsPath({ equipment: e.id })} className={cn(action, 'ml-auto')}><IdCard className="size-4" aria-hidden />Журнал карт</Link>}
         </div>
       </div>
-
+      <section aria-label="Состояние источника" className="rounded-[8px] bg-panel px-5 py-4 ring-1 ring-line">
+        <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          {[
+            { label: 'Связь с узлом', value: nodeLabel, color: tick ? 'text-ok' : 'text-muted' },
+            { label: 'Источник питания', value: state.power, color: tick?.sourceOn === true ? 'text-ok' : 'text-fg' },
+            { label: 'Состояние процесса', value: state.process, color: tick?.arc && tick.sampleValid !== false && tick.sourceOn !== false ? 'text-arc' : 'text-fg' },
+            { label: 'Авторизация', value: state.authorization, color: tick?.allowed === true ? 'text-ok' : 'text-fg' },
+          ].map(({label, value, color}) => <div key={label} className="min-w-0"><dt className="text-xs text-muted">{label}</dt><dd className={cn('mt-1 text-[16px] font-semibold', color)}>{value}</dd>{label === 'Авторизация' && state.welder && <dd className="mt-1 break-words text-sm text-fg2">{state.welder}</dd>}</div>)}
+        </dl>
+      </section>
+      {e.nodeId && <nav aria-label="Разделы оборудования" className="flex flex-wrap gap-x-2 gap-y-1 rounded-[8px] bg-panel px-3 ring-1 ring-line sm:px-5">
+        {tabs.map(([value, label]) => <Link key={value} to={{ search: tabSearch(value).toString() }} aria-current={tab === value ? 'page' : undefined}
+          className={cn('border-b-2 px-3 py-3 text-sm font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary', tab === value ? 'border-primary text-primary' : 'border-transparent text-fg2 hover:text-fg')}>{label}</Link>)}
+      </nav>}
       {!e.nodeId ? (
         <div className="flex items-start gap-4 rounded-[8px] bg-panel px-5 py-6 ring-1 ring-line">
           <WifiOff className="size-8 shrink-0 text-muted" aria-hidden />
-          <div className="flex flex-col gap-1">
-            <span className="text-[18px] text-fg">Узел телеметрии не подключён</span>
-            <span className="text-fg2">Номер узла задаётся в разделе «Оборудование».</span>
-          </div>
+          <div className="flex flex-col gap-1"><span className="text-[18px] text-fg">Узел телеметрии не подключён</span><span className="text-fg2">Номер узла задаётся в разделе «Оборудование».</span></div>
         </div>
-      ) : sessions.isError ? (
-        <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} />
-      ) : sessions.isPending || !post ? (
-        <SkeletonRows rows={3} />
-      ) : session === null ? (
-        post.status === 'offline' ? (
-          <div className="flex items-start gap-4 rounded-[8px] bg-panel px-5 py-6 ring-1 ring-line">
-            <WifiOff className="size-8 shrink-0 text-muted" aria-hidden />
-            <div className="flex flex-col gap-1">
-              <span className="text-[18px] text-fg">Узел не передаёт данные</span>
-              <span className="text-fg2">
-                Сеансов сварки на этом посту не зафиксировано. Проверьте питание и сеть телеметрического узла.
-              </span>
-            </div>
-          </div>
-        ) : (
-          <LivePanel post={post} arc={null} socketStatus={socket.status} now={now} />
-        )
-      ) : (
+      ) : tab === 'history' ? (
+        <SourcePowerHistory key={e.id} equipmentId={e.id} selectedPeriodId={Number(search.get('period')) || null} onSelectPeriod={selectPeriod} onSelectSession={openSession} now={now} />
+      ) : tab === 'sessions' ? (
+        sessionError ? <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} /> : sessions.isPending ? <SkeletonRows rows={3} /> : requested !== null ? (
+          <>
+            <Link to={{search: tabSearch('sessions').toString()}} className={action}><ArrowLeft className="size-4" aria-hidden />К истории сеансов</Link>
+            {selected && post ? <>
+              <SessionView key={selected.id} session={selected} post={post} now={now} />
+              <SessionAnalysis key={`analysis-${selected.id}`} sessionId={selected.id} live={selected.finishedAt === null} />
+            </> : <p className="rounded-[8px] bg-panel px-5 py-4 text-fg2 ring-1 ring-line">Запрошенный сеанс не найден на этом оборудовании.</p>}
+          </>
+        ) : <SessionList sessions={list} selectedId={null} onSelect={openSession} />
+      ) : post ? (
         <>
-          <div ref={sessionTop} className="flex scroll-mt-20 flex-col gap-6">
-            {elsewhere && (
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[8px] bg-panel px-5 py-3 ring-1 ring-line">
-                <span className="arc-dot inline-block size-2.5 rounded-full bg-arc" aria-hidden />
-                <span className="text-fg">
-                  Сейчас: {elsewhere.welderName ? shortName(elsewhere.welderName) : 'сварщик не опознан'}, карта с{' '}
-                  {formatTime(elsewhere.startedAt)}
-                  {elsewhere.arcsCount === 0 ? ', дуги ещё не было' : ''}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => select(elsewhere.id)}
-                  className="rounded-[6px] px-3 py-1 text-[14px] text-fg2 ring-1 ring-line hover:bg-panel2 hover:text-fg"
-                >
-                  Открыть текущий сеанс
-                </button>
-              </div>
-            )}
-            <SessionView key={session.id} session={session} post={post} socketStatus={socket.status} now={now} />
-          </div>
-          <SessionList sessions={list} selectedId={session.id} onSelect={select} />
+          <LivePanel post={post} arc={burning} socketStatus={socket.status} now={now} />
+          {sessionError ? <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} /> : sessions.isPending ? <SkeletonRows rows={2} /> : (
+            <>
+              <section aria-label="Текущий сварочный сеанс" className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] bg-panel px-5 py-4 ring-1 ring-line">
+                <div className="min-w-0"><h2 className="font-semibold text-fg">{current ? `${tick ? 'Текущий сеанс' : 'Последний открытый сеанс'} №${current.id}` : tick && tick.sourceOn !== false && (tick.sid || tick.allowed === true) ? 'Сеанс регистрируется' : tick ? 'Сварочный сеанс отсутствует' : 'Текущий сеанс не подтверждён'}</h2>
+                  <p className="mt-1 text-sm text-fg2">{current ? `${current.welderName || 'Сварщик не определён'} · ${formatDay(current.startedAt, false)} ${formatTime(current.startedAt, true)}` : !tick ? 'Ожидаются свежие данные от узла.' : tick.sourceOn === false ? 'Источник выключен.' : tick.sid || tick.allowed === true ? 'Ожидается обновление данных сеанса.' : 'Новый сеанс появится при регистрации работы.'}</p>
+                  {current && !tick && <p className="mt-1 text-sm text-warn">Нет свежих данных: состояние сеанса не подтверждено.</p>}
+                </div>
+                {current ? <button type="button" className={action} onClick={() => openSession(current.id)}>Открыть сеанс<ChevronRight className="size-4" aria-hidden /></button> : <Link to={{search: tabSearch('sessions').toString()}} className={action}>История сеансов<ChevronRight className="size-4" aria-hidden /></Link>}
+              </section>
+              {current && <SessionView key={current.id} session={current} post={post} now={now} overview onOpenAnalysis={() => openSession(current.id)} />}
+            </>
+          )}
         </>
-      )}
+      ) : <SkeletonRows rows={3} />}
     </div>
   )
 }

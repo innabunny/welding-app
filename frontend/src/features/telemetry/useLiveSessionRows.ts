@@ -46,7 +46,7 @@ export function useLiveSessionRows(
     if (!open || !externalId || !tick || tick.sid !== externalId) return
     const t = pointTime(tick)
 
-    if (!tick.arc) {
+    if (!tick.arc || tick.sourceOn === false || tick.sampleValid === false) {
       // Одна пустая точка на погасшую дугу, а не поток нулей в график.
       setRows((prev) => {
         const last = prev.at(-1)

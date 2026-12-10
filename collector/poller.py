@@ -20,15 +20,17 @@ from apps.welders.models import Welder
 from apps.welding.broadcast import send_event, send_live
 from apps.welding.models import ArcRun, WeldingSession
 from apps.welding.card_access import tap_reason
-from apps.welding.models import CardTap, NodeState
-from apps.welding.watchdog import OFFLINE_AFTER_SECONDS, mark_offline, touch
+from apps.welding.models import CardTap, NodeState, SourcePowerPeriod
+from apps.welding.source_history import SourcePowerRecorder
+from apps.welding.watchdog import mark_offline, touch
+from session_lifecycle import end_reason, observed_logout, opening_uid
+from source_simulator import NODE_ID as SIM_NODE_ID, NODE_IP as SIM_NODE_IP
 
 log = logging.getLogger("poller")
 
 # Частота ограничена возможностями HTTP-сервера ESP32.
 POLL_HZ = float(os.environ.get("POLL_HZ", "2"))
 POLL_TIMEOUT = float(os.environ.get("POLL_TIMEOUT", "0.8"))
-SESSION_IDLE_SECONDS = int(os.environ.get("POLL_SESSION_IDLE_SECONDS", "600"))
 # HTTP отмечает потерю связи раньше общего watchdog.
 POLL_OFFLINE_SECONDS = float(os.environ.get("POLL_OFFLINE_SECONDS", "5"))
 # Без техкарты не считаем режим работой по техпроцессу.
@@ -134,6 +136,9 @@ class NodePoller(threading.Thread):
         self.url = f"http://{ip}/api/state"
         # sink — приёмник: общий накопитель точек и разбор сеанса
         self.sink = sink
+        self.session_mode = (WeldingSession.Mode.TRIAL
+                             if node_id == SIM_NODE_ID and ip == SIM_NODE_IP else SESSION_MODE)
+        self.source_power = SourcePowerRecorder(node_id, POLL_OFFLINE_SECONDS)
         self.http = requests.Session()
         # узел отвечает с Connection: close — держать соединение незачем,
         # а попытка переиспользовать уже закрытое кончается пропуском
@@ -147,11 +152,9 @@ class NodePoller(threading.Thread):
         self.arc_had_gap = False
         # замеры текущей секунды: в базу — одной точкой (см. add_point)
         self.bucket: dict | None = None
-        self.last_arc_at: datetime | None = None
-        # после закрытия по простою карта может так и лежать. Сеанс по ней
-        # не открываем, пока не загорится дуга, карту не уберут или не
-        # приложат другую. None — запрета нет
-        self.blocked_uid: str | None = None
+        self.previous_state_at: datetime | None = None
+        self.previous_tap_seq: int | None = None
+        self.await_arc_clear = False
 
         # отправка списка карт: какую версию и когда отправили последней
         self.cards_url = f"http://{ip}{CARDS_PATH}"
@@ -179,7 +182,8 @@ class NodePoller(threading.Thread):
     def run(self):
         log.info("опрос узла %s: %s, %s раз/с", self.node_id, self.url, POLL_HZ)
         close_old_connections()
-        self.close_leftovers()
+        self.interrupt_source_history(SourcePowerPeriod.EndReason.RESTART)
+        self.restore_session()
         period = 1.0 / POLL_HZ
         while not self.stopping.is_set():
             started = time.monotonic()
@@ -197,7 +201,16 @@ class NodePoller(threading.Thread):
 
         # остановили (узел убрали из справочника или сменили адрес)
         close_old_connections()
-        self.close_session(self.last_ok_at or now_utc(), "опрос остановлен", complete=False)
+        self.interrupt_source_history(SourcePowerPeriod.EndReason.STOPPED)
+        self.flush_point()
+        if self.arc is not None:
+            ArcRun.objects.filter(pk=self.arc.pk).update(telemetry_complete=False)
+
+    def interrupt_source_history(self, reason):
+        try:
+            self.source_power.interrupt(reason)
+        except Exception:
+            log.exception("узел %s: не удалось завершить наблюдаемый период", self.node_id)
 
     def tick(self):
         try:
@@ -220,15 +233,15 @@ class NodePoller(threading.Thread):
             self.arc_had_gap = True
 
         if not self.reported_offline and time.monotonic() - (self.failing_since or 0) >= POLL_OFFLINE_SECONDS:
+            self.interrupt_source_history(SourcePowerPeriod.EndReason.GAP)
             self.reported_offline = True
             state = NodeState.objects.filter(node_id=self.node_id).first()
             if state is not None:
                 mark_offline(state, self.last_ok_at or now_utc())
 
-        # При обрыве закрываем сеанс на моменте последнего ответа.
-        if self.session is not None and self.last_ok_at is not None:
-            if now_utc() - self.last_ok_at > timedelta(seconds=OFFLINE_AFTER_SECONDS):
-                self.close_session(self.last_ok_at, "нет связи с узлом", complete=False)
+        # Отсутствие связи не доказывает снятие допуска или выключение.
+        self.previous_state_at = None
+        self.previous_tap_seq = None
 
     # ─────────────────────── есть ответ ───────────────────────
 
@@ -244,48 +257,69 @@ class NodePoller(threading.Thread):
 
         a = float(st.get("a") or 0)
         v = float(st.get("v") or 0)
-        source_off = st.get("source_on") is False
-        arc = bool(st.get("arc")) and not source_off
-        allowed = bool(st.get("allowed")) and not source_off
-        # в базе номера карт хранятся в нижнем регистре, узел шлёт в верхнем
-        uid = (st.get("welder") or "").strip().lower()
+        # Отсутствие поля допустимо для прежнего протокола; явное null — неизвестно.
+        source_on = st.get("source_on", True)
+        source_off = source_on is False
+        sample_valid = st.get("sample_valid", True) is True
+        raw_arc = st.get("arc")
+        arc = source_on is True and sample_valid and raw_arc is True
+        arc_clear = source_on is True and sample_valid and raw_arc is False
+        allowed = False if source_off else st.get("allowed")
+        uid = str(st.get("welder") or "").strip().lower()
 
         self.touch_if_due(st)
+        try:
+            self.source_power.observe(at, st.get("source_on"), st.get("allowed"))
+        except Exception:
+            log.exception("узел %s: ошибка записи состояния источника", self.node_id)
 
-        if not allowed:
-            self.blocked_uid = None
-
-        # ── закрытие сеанса ──
+        # Снятие допуска/смена UID — только по состоянию узла, не по RFID-тапу.
         if self.session is not None:
-            if source_off:
-                self.close_session(at, "источник выключен", complete=False)
-            elif uid and self.welder_uid and uid != self.welder_uid:
-                self.close_session(at, "приложили другую карту")
-            elif not allowed and not arc:
-                self.close_session(at, "карту убрали")
-            elif not arc and self.idle_too_long(at):
-                self.close_session(at, f"простой больше {SESSION_IDLE_SECONDS} с")
-                self.blocked_uid = uid
+            previous_at = self.previous_state_at
+            logout = (previous_at is not None
+                      and (at - previous_at).total_seconds() < POLL_OFFLINE_SECONDS
+                      and observed_logout(st, self.welder_uid, self.previous_tap_seq, previous_at, at))
+            reason = end_reason(self.welder_uid, source_on, allowed, uid, logout=logout)
+            if reason is not None:
+                # При противоречивом ответе не приписываем продолжающуюся дугу
+                # другому сварщику и не создаём из неё вторую дугу.
+                if self.arc is not None and not source_off and not arc_clear:
+                    self.await_arc_clear = True
+                self.close_session(at, reason, complete=arc_clear)
 
-        # ── открытие сеанса ──
-        if self.session is None and (arc or (allowed and uid != self.blocked_uid)):
-            self.blocked_uid = None
-            self.open_session(at, uid)
+        if source_off or arc_clear:
+            self.await_arc_clear = False
+        arc = arc and not self.await_arc_clear
 
-        # ── участок дуги ──
-        if arc and self.session is not None:
+        if self.session is None:
+            start_uid = opening_uid(source_on, allowed, uid, arc)
+            if start_uid is not None:
+                self.open_session(at, start_uid)
+
+        # Недостоверные данные — не доказательство окончания дуги.
+        identity_matches = ((allowed is True and bool(uid) and uid == self.welder_uid)
+                            or (allowed is False and not self.welder_uid))
+        if arc and self.session is not None and identity_matches:
             if self.arc is None:
                 self.open_arc(at)
             self.arc_last_state = st
-            self.last_arc_at = at
             self.add_point(at, a, v)
-        elif not arc and self.arc is not None:
+        elif arc_clear and self.arc is not None:
             self.close_arc(at)
+        elif self.arc is not None:
+            self.arc_had_gap = True
+
+        self.previous_state_at = at if source_on is True and allowed is not None else None
+        self.previous_tap_seq = st.get("tap_seq")
 
         send_live(self.node_id, {
             "i": round(a if not source_off else 0, 1),
             "u": round(v if not source_off else 0, 1),
             "arc": arc,
+            "source_on": st.get("source_on"),
+            "allowed": False if source_off else st.get("allowed"),
+            "sample_valid": st.get("sample_valid"),
+            "welder_name": self.session.welder_name if allowed is True and uid and self.session and uid == self.welder_uid else "",
             "sid": self.session.external_id if self.session else "",
             "ts": int(at.timestamp() * 1000),
         })
@@ -407,10 +441,6 @@ class NodePoller(threading.Thread):
             log.warning("узел %s: узел не принял список карт v=%s: %s %s",
                         self.node_id, ver, response.status_code, text)
 
-    def idle_too_long(self, at: datetime) -> bool:
-        since = self.last_arc_at or self.session.started_at
-        return at - since > timedelta(seconds=SESSION_IDLE_SECONDS)
-
     def touch_if_due(self, st: dict):
         if time.monotonic() - self.last_touch < TOUCH_EVERY_SECONDS:
             return
@@ -440,50 +470,61 @@ class NodePoller(threading.Thread):
         self.session = WeldingSession.objects.create(
             equipment=equipment,
             welder=welder,
-            mode=SESSION_MODE,
+            mode=self.session_mode if uid else WeldingSession.Mode.TRIAL,
+            authorization_uid=uid,
             external_id=external_id,
             started_at=at,
         )
         self.welder_uid = uid
-        self.last_arc_at = None
         log.info("сеанс %s начат на %s, сварщик %s", external_id, equipment.name,
                  welder.fio if welder else "не опознан")
         send_event(self.node_id, {
             "event": "session_start",
             "sid": external_id,
             "welder": welder.fio if welder else "",
-            "mode": SESSION_MODE,
+            "mode": self.session.mode,
         })
 
-    def close_session(self, at: datetime, why: str, complete: bool = True):
+    def close_session(self, at: datetime, reason: str, complete: bool = True):
         if self.session is None:
             return
         if self.arc is not None:
             self.close_arc(at, complete=complete)
         session = self.session
         session.finished_at = max(at, session.started_at)
-        session.save(update_fields=["finished_at"])
+        session.end_reason = reason
+        session.save(update_fields=["finished_at", "end_reason"])
         self.session = None
         self.welder_uid = ""
-        log.info("сеанс %s закрыт: %s", session.external_id, why)
+        log.info("сеанс %s закрыт: %s", session.external_id, session.get_end_reason_display())
         send_event(self.node_id, {"event": "session_stop", "sid": session.external_id})
         self.sink.analyze_later(session)
 
-    def close_leftovers(self):
-        """Закрыть оставшиеся после перезапуска сеансы как неполные."""
-        # Точное совпадение node_id, а не префикс external_id.
-        leftovers = WeldingSession.objects.filter(
+    def restore_session(self):
+        """После рестарта опроса продолжаем существующий HTTP-сеанс.
+
+        Для старых записей UID мог не храниться: берём его из связанного
+        сварщика. Не перепривязываем исторические дуги к новому сварщику.
+        """
+        prefix = f"{self.node_id}-"
+        candidates = WeldingSession.objects.filter(
             finished_at__isnull=True, equipment__node_id=self.node_id,
-        )
-        for session in leftovers:
-            last = session.arcs.order_by("-started_at").first()
-            end = (last.finished_at or last.started_at) if last else session.started_at
-            session.arcs.filter(finished_at__isnull=True).update(
-                finished_at=end, telemetry_complete=False,
-            )
-            session.finished_at = end
-            session.save(update_fields=["finished_at"])
-            log.info("сеанс %s остался с прошлого запуска — закрыт", session.external_id)
+            external_id__startswith=prefix,
+        ).select_related("welder").order_by("-started_at", "-id")
+        sessions = [s for s in candidates if s.external_id[len(prefix):].isdigit()]
+        if not sessions:
+            return
+        self.session = sessions[0]
+        uid = self.session.authorization_uid
+        if uid is None and self.session.welder_id:
+            uid = self.session.welder.rfid_uid
+        self.welder_uid = (uid or "").strip().lower()
+        if len(sessions) > 1:
+            log.warning("узел %s: несколько открытых сеансов, восстановлен последний; "
+                        "старые требуют проверки", self.node_id)
+        self.arc = self.session.arcs.filter(finished_at__isnull=True).order_by("-started_at", "-id").first()
+        self.arc_had_gap = self.arc is not None
+        log.info("узел %s: восстановлен сеанс %s", self.node_id, self.session.external_id)
 
     # ─────────────────────── участок дуги ───────────────────────
 

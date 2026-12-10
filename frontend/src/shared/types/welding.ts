@@ -166,6 +166,8 @@ export interface WeldingSession {
   externalId: string | null
   startedAt: IsoDateTime
   finishedAt: IsoDateTime | null
+  endReason: string
+  endReasonDisplay: string
   arcsCount: number
   /** что варили — только у сварки по техпроцессу, иначе пусто */
   cardId: number | null

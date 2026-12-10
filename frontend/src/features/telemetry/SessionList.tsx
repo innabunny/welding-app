@@ -21,25 +21,19 @@ function what(s: WeldingSession): string {
   return [s.partNumber, s.seamNumber, s.operationNumber].filter(Boolean).join(' · ')
 }
 
-/**
- * Сеансы поста — чтобы открыть график любого из них, а не только
- * последнего. Сеанс открывается прикладыванием карты, и большинство
- * из них — карту приложили и убрали, дуги не было. Такие по умолчанию
- * скрыты: иначе за ними не найти сварку.
- */
 export function SessionList({ sessions, selectedId, onSelect }: Props) {
-  const [withEmpty, setWithEmpty] = useState(false)
+  const [withEmpty, setWithEmpty] = useState(true)
   const [limit, setLimit] = useState(PAGE)
 
   const empty = sessions.filter((s) => s.arcsCount === 0).length
-  const shown = withEmpty ? sessions : sessions.filter((s) => s.arcsCount > 0 || s.id === selectedId)
+  const shown = withEmpty ? sessions : sessions.filter((s) => s.arcsCount > 0 || s.id === selectedId || s.finishedAt === null)
   const visible = shown.slice(0, limit)
 
   return (
     <section aria-label="Сеансы поста" className="flex flex-col gap-3 rounded-[8px] bg-panel px-4 py-4 ring-1 ring-line sm:px-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
         <h2 className="label text-[16px] text-fg">
-          Сеансы <span className="text-muted">· {shown.length}</span>
+          История сварочных сеансов <span className="text-muted">· {shown.length}</span>
         </h2>
         {empty > 0 && (
           <label className="flex cursor-pointer items-center gap-2 text-[14px] text-fg2">
@@ -50,7 +44,7 @@ export function SessionList({ sessions, selectedId, onSelect }: Props) {
       </div>
 
       {shown.length === 0 ? (
-        <p className="text-fg2">Сварки на этом посту ещё не было: карту прикладывали, дуга не зажигалась.</p>
+        <p className="text-fg2">{sessions.length === 0 ? 'Сварочных сеансов пока нет.' : 'Нет сеансов по выбранному фильтру.'}</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-[14px]">
@@ -59,6 +53,8 @@ export function SessionList({ sessions, selectedId, onSelect }: Props) {
                 <th scope="col" className="label px-2 py-2 font-normal">Начало</th>
                 <th scope="col" className="label px-2 py-2 font-normal">Сварщик</th>
                 <th scope="col" className="label px-2 py-2 font-normal">Что варили</th>
+                <th scope="col" className="label px-2 py-2 font-normal">Состояние</th>
+                <th scope="col" className="label px-2 py-2 font-normal">Причина завершения</th>
                 <th scope="col" className="label px-2 py-2 text-right font-normal">Длительность</th>
                 <th scope="col" className="label px-2 py-2 text-right font-normal">Время горения дуги</th>
                 <th scope="col" className="label px-2 py-2 text-right font-normal">Отклонения</th>
@@ -87,6 +83,8 @@ export function SessionList({ sessions, selectedId, onSelect }: Props) {
                     </td>
                     <td className="whitespace-nowrap px-2 py-2 text-fg">{s.welderName ? shortName(s.welderName) : 'не опознан'}</td>
                     <td className="max-w-[18rem] truncate px-2 py-2 text-fg2">{what(s)}</td>
+                    <td className="whitespace-nowrap px-2 py-2 text-fg2">{open ? 'Открыт' : s.arcsCount === 0 ? 'Без дуги' : 'Завершён'}</td>
+                    <td className="px-2 py-2 text-fg2">{open ? '—' : s.endReasonDisplay || 'Причина не установлена'}</td>
                     <td className="tnum whitespace-nowrap px-2 py-2 text-right font-mono text-fg2">{open ? 'идёт' : fmtSpan(length)}</td>
                     <td className="tnum whitespace-nowrap px-2 py-2 text-right font-mono text-fg">{s.arcsCount > 0 ? fmtSpan(s.arcSeconds) : 'дуги не было'}</td>
                     <td className="whitespace-nowrap px-2 py-2 text-right">

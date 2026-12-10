@@ -242,6 +242,13 @@ class WeldingSession(models.Model):
         # узел не сообщил режим, к операции сеанс не привязан
         UNSPECIFIED = "не указан", "Не указан"
 
+    class EndReason(models.TextChoices):
+        LOGOUT = "logout", "Снятие допуска картой"
+        SOURCE_OFF = "source_off", "Выключение источника"
+        WELDER_CHANGED = "welder_changed", "Смена сварщика"
+        INACTIVITY_TIMEOUT = "inactivity_timeout", "Тайм-аут неактивности"
+        UNKNOWN = "unknown", "Причина не установлена"
+
     equipment = models.ForeignKey(
         "equipment.Equipment", on_delete=models.PROTECT,
         related_name="sessions", verbose_name="Оборудование",
@@ -280,6 +287,10 @@ class WeldingSession(models.Model):
 
     started_at = models.DateTimeField("Начата")
     finished_at = models.DateTimeField("Закончена", null=True, blank=True)
+    end_reason = models.CharField("Причина завершения", max_length=24,
+                                  choices=EndReason.choices, blank=True, default="")
+    authorization_uid = models.CharField("UID допуска при открытии", max_length=64,
+                                         null=True, blank=True, editable=False)
 
     class Meta:
         verbose_name = "Сеанс сварки"
@@ -949,3 +960,68 @@ class CardTap(models.Model):
 
     def __str__(self):
         return f"{self.card_uid} на {self.node_id}: {'принята' if self.accepted else 'отказ'}"
+
+
+class SessionPauseAnnotation(models.Model):
+    class Reason(models.TextChoices):
+        PREPARATION = "preparation", "Подготовка"
+        CLEANING = "cleaning", "Зачистка"
+        POSITIONING = "positioning", "Переустановка детали"
+        COOLING = "cooling", "Охлаждение"
+        SETUP = "setup", "Настройка оборудования"
+        FINISH = "finish", "Завершение работы"
+        OTHER = "other", "Другое"
+
+    session = models.ForeignKey(WeldingSession, on_delete=models.CASCADE, related_name="pause_annotations")
+    key = models.CharField(max_length=64)
+    started_at = models.DateTimeField()
+    finished_at = models.DateTimeField()
+    reason = models.CharField(max_length=20, choices=Reason.choices)
+    comment = models.CharField(max_length=500, blank=True)
+    updated_by = models.ForeignKey("accounts.User", on_delete=models.SET_NULL, null=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["session", "key"], name="unique_session_pause_annotation")]
+        verbose_name = "Разметка паузы сеанса"
+        verbose_name_plural = "Разметки пауз сеансов"
+
+
+class SourcePowerPeriod(models.Model):
+    class EndReason(models.TextChoices):
+        OFF = "off", "Выключение источника"
+        UNKNOWN = "unknown", "Состояние источника неизвестно"
+        GAP = "gap", "Пропадание данных"
+        RESTART = "restart", "Перезапуск приёмника"
+        STOPPED = "stopped", "Остановка опроса"
+
+    equipment = models.ForeignKey(
+        "equipment.Equipment", on_delete=models.PROTECT, related_name="source_power_periods",
+    )
+    node_id = models.CharField(max_length=64)
+    started_at = models.DateTimeField()
+    last_observed_at = models.DateTimeField()
+    start_observed = models.BooleanField(default=False)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    end_reason = models.CharField(max_length=16, choices=EndReason.choices, blank=True)
+
+    class Meta:
+        verbose_name = "Период работы источника"
+        verbose_name_plural = "Периоды работы источников"
+        ordering = ["-started_at", "-id"]
+        indexes = [models.Index(fields=["equipment", "started_at"], name="source_period_equipment_idx")]
+        constraints = [
+            models.UniqueConstraint(fields=["node_id"], condition=models.Q(finished_at__isnull=True), name="one_open_source_period_per_node"),
+            models.CheckConstraint(condition=models.Q(last_observed_at__gte=models.F("started_at")), name="source_period_observed_order"),
+            models.CheckConstraint(condition=models.Q(finished_at__isnull=True, end_reason="") | models.Q(finished_at__isnull=False, finished_at__gte=models.F("last_observed_at"), end_reason__in=["off", "unknown", "gap", "restart", "stopped"]), name="source_period_end_valid"),
+        ]
+
+
+class SourceAuthorizationEvent(models.Model):
+    period = models.ForeignKey(SourcePowerPeriod, on_delete=models.CASCADE, related_name="authorization_events")
+    at = models.DateTimeField()
+    allowed = models.BooleanField(null=True)
+
+    class Meta:
+        ordering = ["at", "id"]
+        constraints = [models.UniqueConstraint(fields=["period", "at"], name="unique_source_authorization_at")]

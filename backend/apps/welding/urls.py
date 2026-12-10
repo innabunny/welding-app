@@ -16,6 +16,7 @@ from .views import (
     DeviationViewSet,
     TelemetrySummaryView,
     CardTapViewSet,
+    SourcePowerHistoryView,
 )
 
 router = DefaultRouter()
@@ -34,5 +35,7 @@ router.register("card-taps", CardTapViewSet, basename="card-tap")
 
 urlpatterns = [
     path("telemetry-summary/", TelemetrySummaryView.as_view()),
+    path("equipment/<int:equipment_id>/source-periods/", SourcePowerHistoryView.as_view()),
+    path("equipment/<int:equipment_id>/source-periods/<int:period_id>/", SourcePowerHistoryView.as_view()),
     *router.urls,
 ]

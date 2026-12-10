@@ -29,6 +29,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
 
 const numOrNull = (v: unknown): number | null => (typeof v === 'number' ? v : null)
+const boolOrNull = (v: unknown): boolean | null => typeof v === 'boolean' ? v : null
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
 /** Разбор сообщения. Чужие и битые сообщения отбрасываются, а не роняют панель */
@@ -71,6 +72,10 @@ function parseMessage(raw: unknown): Incoming | null {
       i: numOrNull(data.i),
       u: numOrNull(data.u),
       arc: data.arc === true,
+      sourceOn: boolOrNull(data.source_on),
+      allowed: boolOrNull(data.allowed),
+      sampleValid: boolOrNull(data.sample_valid),
+      welderName: str(data.welder_name),
     },
   }
 }
@@ -109,6 +114,7 @@ export function useTelemetrySocket(node: string | null | undefined): TelemetrySo
     let delay = RETRY_FIRST_MS
     let stopped = false
     const arcByNode = new Map<string, boolean>()
+    const sidByNode = new Map<string, string>()
 
     const update = (fn: (prev: TelemetrySocket) => TelemetrySocket) =>
       setState((prev) => ({ target, data: fn(prev.target === target ? prev.data : EMPTY) }))
@@ -134,12 +140,12 @@ export function useTelemetrySocket(node: string | null | undefined): TelemetrySo
           const received: ReceivedTick = { ...msg.tick, receivedAt: Date.now() }
           update((prev) => ({ ...prev, ticks: { ...prev.ticks, [received.node]: received } }))
           const wasArc = arcByNode.get(received.node)
-          // При начале/окончании дуги сразу перечитываем счётчик с сервера.
-          // Обычные замеры не инициируют HTTP-запросы.
-          if (wasArc !== received.arc) {
-            arcByNode.set(received.node, received.arc)
-            if (wasArc !== undefined || received.arc) refreshLists()
-          }
+          const wasSid = sidByNode.get(received.node)
+          arcByNode.set(received.node, received.arc)
+          sidByNode.set(received.node, received.sid)
+          const arcChanged = wasArc !== received.arc && (wasArc !== undefined || received.arc)
+          const sidChanged = wasSid !== received.sid && (wasSid !== undefined || received.sid !== '')
+          if (arcChanged || sidChanged) refreshLists()
           return
         }
         update((prev) => ({ ...prev, lastEvent: msg.event }))

@@ -94,22 +94,23 @@ function Note({ post, socketStatus }: Pick<Props, 'post' | 'socketStatus'>) {
 
 export function LivePanel({ post, arc, socketStatus, now }: Props) {
   const tick = isFresh(post.tick, now) ? post.tick : null
+  const valid = tick !== null && tick.sourceOn !== false && tick.sampleValid !== false
   const state = postState(post.status)
-  const dim = state !== 'welding'
+  const dim = !valid || state !== 'welding'
   const c = post.corridor && post.corridor.kind !== 'uncontrolled' ? post.corridor : null
   const pass = post.session?.currentPass ?? null
-  const burning = arc !== null && arc.finishedAt === null
+  const burning = valid && tick.arc && arc !== null && arc.finishedAt === null
   return (
     <div className="flex flex-col gap-2">
       <section
         aria-label="Текущие показания"
         className="grid grid-cols-1 gap-px overflow-hidden rounded-[8px] bg-line ring-1 ring-line lg:grid-cols-[1.25fr_1fr_1fr]"
       >
-        <Measure label="Ток" value={tick?.i ?? null} unit="А" fit={post.iFit} r={c?.current ?? null} dim={dim} big />
-        <Measure label="Напряжение" value={tick?.u ?? null} unit="В" fit={post.uFit} r={c?.voltage ?? null} dim={dim} />
+        <Measure label="Ток" value={valid ? tick.i : null} unit="А" fit={valid ? post.iFit : 'none'} r={c?.current ?? null} dim={dim} big />
+        <Measure label="Напряжение" value={valid ? tick.u : null} unit="В" fit={valid ? post.uFit : 'none'} r={c?.voltage ?? null} dim={dim} />
         <div className="flex flex-col gap-3 bg-panel px-5 py-5">
           <span className="label text-[14px] text-muted">Дуга</span>
-          {state === 'welding' ? (
+          {valid && state === 'welding' ? (
             <div className="flex items-center gap-3">
               <span className="arc-dot inline-block size-5 rounded-full bg-arc" aria-hidden />
               <span className="font-cond text-[36px] font-semibold text-arc">Горит</span>
@@ -118,7 +119,7 @@ export function LivePanel({ post, arc, socketStatus, now }: Props) {
             <div className="flex items-center gap-3">
               <span className="inline-block size-5 rounded-full border-2 border-muted" aria-hidden />
               <span className="font-cond text-[36px] font-semibold text-muted">
-                {state === 'offline' || tick === null ? 'Нет данных' : 'Не горит'}
+                {tick?.sourceOn === false ? 'Не горит' : !valid || state === 'offline' ? 'Нет данных' : 'Не горит'}
               </span>
             </div>
           )}
@@ -138,6 +139,7 @@ export function LivePanel({ post, arc, socketStatus, now }: Props) {
           ) : null}
         </div>
       </section>
+      {tick?.sampleValid === false && tick.sourceOn !== false && <p className="text-sm text-warn">Узел сообщает о недостоверных измерениях.</p>}
       <Note post={post} socketStatus={socketStatus} />
     </div>
   )

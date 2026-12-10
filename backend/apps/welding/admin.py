@@ -155,13 +155,13 @@ class InspectionAdmin(admin.ModelAdmin):
 class WeldingSessionAdmin(admin.ModelAdmin):
     list_display = (
         "started_at", "equipment", "welder_name",
-        "mode", "operation_run", "arcs_count", "finished_at",
+        "mode", "operation_run", "arcs_count", "finished_at", "end_reason",
     )
-    list_filter = ("mode", "equipment")
+    list_filter = ("mode", "equipment", "end_reason")
     list_select_related = ("equipment", "welder", "operation_run")
     search_fields = ("welder_name", "route_code_raw")
     date_hierarchy = "started_at"
-    readonly_fields = ("welder_name", "route_code_raw")
+    readonly_fields = ("welder_name", "route_code_raw", "end_reason", "authorization_uid")
     inlines = (ArcRunInline,)
 
     @admin.display(description="Участков дуги")

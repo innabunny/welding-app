@@ -1,3 +1,5 @@
+from django.db import transaction
+from django.shortcuts import get_object_or_404
 from django.db.models import Count, Prefetch, Q
 from rest_framework import permissions, viewsets
 from rest_framework.exceptions import ValidationError
@@ -7,6 +9,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsDecisionAuthor, IsTechnologyEditor
+from .session_analysis import session_analysis
+from .source_history import period_row, period_analysis
 from .samples import read_arc_samples, read_session_samples
 from datetime import date, timedelta
 
@@ -23,6 +27,8 @@ from .models import (
     PartInstance,
     Weld,
     WeldingSession,
+    SessionPauseAnnotation,
+    SourcePowerPeriod,
     WeldPassRun,
     RouteCode,
     NodeOutage,
@@ -327,6 +333,39 @@ class WeldingSessionViewSet(viewsets.ModelViewSet):
         session = self.get_object()
         qs = session.arcs.select_related("pass_run").order_by("started_at")
         return Response(ArcRunSerializer(qs, many=True).data)
+
+    @action(detail=True, methods=["get", "post"], permission_classes=[permissions.IsAuthenticated, IsDecisionAuthor])
+    def analysis(self, request, pk=None):
+        session = self.get_object()
+        if request.method == "GET":
+            return Response(session_analysis(session))
+        if not isinstance(request.data, dict):
+            raise ValidationError("Некорректные данные разметки паузы.")
+        key = request.data.get("key")
+        reason = request.data.get("reason")
+        comment = request.data.get("comment", "")
+        if not isinstance(key, str) or not isinstance(reason, str) or not isinstance(comment, str):
+            raise ValidationError("Некорректные данные разметки паузы.")
+        if reason not in (*SessionPauseAnnotation.Reason.values, "unknown"):
+            raise ValidationError("Выберите причину паузы из списка.")
+        if len(comment) > 500:
+            raise ValidationError("Комментарий не должен превышать 500 символов.")
+        if reason == "other" and not comment.strip():
+            raise ValidationError("Укажите причину в комментарии.")
+        with transaction.atomic():
+            session = WeldingSession.objects.select_for_update().get(pk=session.pk)
+            result = session_analysis(session)
+            segment = next((s for s in result["segments"] if s["key"] == key and s["can_annotate"]), None)
+            if segment is None:
+                raise ValidationError("Интервал изменился или сеанс ещё не завершён. Обновите анализ.")
+            if reason == "unknown":
+                session.pause_annotations.filter(key=key).delete()
+            else:
+                session.pause_annotations.update_or_create(key=key, defaults={
+                    "started_at": segment["started_at"], "finished_at": segment["finished_at"],
+                    "reason": reason, "comment": comment.strip(), "updated_by": request.user,
+                })
+            return Response(session_analysis(session))
 
     @action(detail=True, methods=["get"])
     def samples(self, request, pk=None):
@@ -843,3 +882,12 @@ class CardTapViewSet(viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(accepted=False)
 
         return qs
+
+
+class SourcePowerHistoryView(APIView):
+    def get(self, request, equipment_id, period_id=None):
+        get_object_or_404(Equipment, pk=equipment_id)
+        periods = SourcePowerPeriod.objects.filter(equipment_id=equipment_id)
+        if period_id is not None:
+            return Response(period_analysis(get_object_or_404(periods, pk=period_id)))
+        return Response([period_row(period) for period in periods[:50]])
