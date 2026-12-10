@@ -23,3 +23,11 @@ backend/dist/
 *.log
 # внутренние материалы: задание, референсы заказчика — не в репозиторий
 docs/
+
+# Telemetry exports
+/exports/
+/welding_*.csv
+/welding_*.txt
+/collector_*.log
+/backend/welding_analysis_*.zip
+/backend/export_welding_day_*.py
