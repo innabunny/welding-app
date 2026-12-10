@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import django
 import paho.mqtt.client as mqtt
 from clickhouse_driver import Client as ClickHouseClient
+from raw_samples import RawIngest, parse_packet
 
 # Django ORM из примонтированного backend.
 sys.path.insert(0, "/backend")
@@ -51,6 +52,15 @@ class Collector:
             user=os.environ.get("CH_USER", "welding"),
             password=os.environ.get("CH_PASSWORD", "welding"),
         )
+        # Независимый клиент: HTTP-сбор и обычные агрегаты не затрагиваются.
+        self.raw_enabled = os.environ.get("RAW_TELEMETRY_ENABLED", "0") == "1"
+        self.raw = RawIngest(ClickHouseClient(
+            host=os.environ.get("CH_HOST", "clickhouse"), port=9000,
+            database=os.environ.get("CH_DB", "welding"),
+            user=os.environ.get("CH_USER", "welding"),
+            password=os.environ.get("CH_PASSWORD", "welding"),
+            connect_timeout=3, send_receive_timeout=5,
+        )) if self.raw_enabled else None
         # Отдельные блокировки буфера и клиента ClickHouse: запись из нескольких потоков.
         self.buffer: list[tuple] = []
         self.buffer_lock = threading.Lock()
@@ -88,9 +98,11 @@ class Collector:
                 time.sleep(1)
                 self.flush_if_due()
                 self.watch_if_due()
+                self.flush_raw(client)
         except KeyboardInterrupt:
             log.info("остановка, сбрасываю накопитель")
             self.flush()
+            self.flush_raw(client)
             client.loop_stop()
 
 
@@ -115,13 +127,18 @@ class Collector:
         for topic in ("weld/+/session", "weld/+/arc", "weld/+/samples",
                       "weld/+/access", "weld/+/status", "weld/+/live"):
             client.subscribe(topic, qos=1)
+        if self.raw_enabled:
+            client.subscribe("weld/+/raw_samples", qos=1)
         log.info("подписался на темы узлов")
 
     def on_message(self, client, userdata, msg):
         """Точка входа: сюда попадает каждое сообщение из брокера."""
+        if msg.topic.endswith("/raw_samples"):
+            self.handle_raw(msg)
+            return
         try:
             data = json.loads(msg.payload)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             log.warning("не разобрал сообщение в %s", msg.topic)
             return
 
@@ -170,6 +187,29 @@ class Collector:
         except Exception:
             log.exception("ошибка при обработке %s", msg.topic)
 
+
+    def handle_raw(self, msg):
+        if self.raw is None or msg.retain or len(msg.payload) > 65536:
+            return
+        try:
+            prefix, node, kind = msg.topic.split("/")
+            if prefix != "weld" or kind != "raw_samples":
+                return
+            key, rows = parse_packet(node, json.loads(msg.payload))
+            if self.find_equipment(node) is None:
+                return
+            if not self.raw.enqueue(key, rows):
+                log.warning("raw queue full for %s; no ACK", node)
+        except Exception:
+            log.exception("raw packet rejected: %s", msg.topic)
+
+    def flush_raw(self, client):
+        if self.raw is not None:
+            def acknowledge(node, data):
+                result = client.publish(f"weld/{node}/raw_samples/ack", json.dumps(data), qos=1)
+                if result.rc != mqtt.MQTT_ERR_SUCCESS:
+                    raise RuntimeError(f"MQTT ACK publish rc={result.rc}")
+            self.raw.flush(acknowledge)
 
     def handle_session(self, data):
         """Начало и конец сеанса сварки."""
