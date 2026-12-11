@@ -130,13 +130,14 @@ interface Props {
   deviations: Deviation[]
   /** сеанс идёт — пунктир на последней точке */
   open: boolean
+  onOpenArc?: ((id: number) => void) | undefined
 }
 
 /**
  * Ток и напряжение за сеанс на одном графике: ток по левой шкале
  * в верхней части, напряжение по правой — в нижней.
  */
-export function TelemetryChart({ rows, domain, arcs, plan, deviations, open }: Props) {
+export function TelemetryChart({ rows, domain, arcs, plan, deviations, open, onOpenArc }: Props) {
   const points = rows.filter((r) => r.i !== null)
   const lastT = points.at(-1)?.t ?? domain[1]
   // Только интервалы между подтверждёнными ArcRun: провал связи не является паузой.
@@ -181,9 +182,15 @@ export function TelemetryChart({ rows, domain, arcs, plan, deviations, open }: P
   return (
     <div className="flex flex-col gap-3">
       <Legend hasDev={devs.length > 0} hasPlan={passes.length > 0} hasPauses={pauses.length > 0} />
+      {onOpenArc && <p className="text-xs text-muted">Нажмите на участок дуги, чтобы открыть подробный анализ.</p>}
       <div className="h-[340px] w-full sm:h-[400px]" role="img" aria-label="График тока и напряжения за сеанс">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={rows} margin={{ top: 26, right: 4, bottom: 4, left: 4 }}>
+          <ComposedChart data={rows} onClick={(state) => {
+            if (!onOpenArc || state?.activeLabel == null) return
+            const t = Number(state.activeLabel)
+            const selected = arcs.find(a => t >= Date.parse(a.startedAt) && t <= arcEnd(a))
+            if (selected) onOpenArc(selected.id)
+          }} margin={{ top: 26, right: 4, bottom: 4, left: 4 }}>
             <CartesianGrid yAxisId="i" stroke={$.grid} vertical={false} />
             <XAxis
               dataKey="t"

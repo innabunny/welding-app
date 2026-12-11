@@ -16,10 +16,11 @@ interface Props {
   plan: PlanIndex
   deviations: Deviation[]
   tick: ReceivedTick | null
+  onOpenArc?: ((id: number) => void) | undefined
 }
 
 /** «Ток и напряжение за сеанс»: история из ClickHouse + оперативный WebSocket-хвост. */
-export function SessionChartPanel({ session, arcs, plan, deviations, tick }: Props) {
+export function SessionChartPanel({ session, arcs, plan, deviations, tick, onOpenArc }: Props) {
   const open = session.finishedAt === null
   const samples = useSessionSamples(session.id, 2000, open)
   const liveRows = useLiveSessionRows(session.externalId, open, tick)
@@ -61,7 +62,7 @@ export function SessionChartPanel({ session, arcs, plan, deviations, tick }: Pro
 
     body = (
       <>
-        <TelemetryChart rows={rows} domain={domain} arcs={arcs} plan={plan} deviations={deviations} open={open} />
+        <TelemetryChart rows={rows} domain={domain} arcs={arcs} plan={plan} deviations={deviations} open={open} onOpenArc={onOpenArc} />
         <p className="tnum text-xs text-muted">
           {formatNumber(archive?.total ?? 0, 0)} сохранённых замеров
           {liveCount > 0 && ` · ${formatNumber(liveCount, 0)} оперативных точек`}

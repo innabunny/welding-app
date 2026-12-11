@@ -14,10 +14,11 @@ interface Props {
   plan: PlanIndex
   deviations: Deviation[]
   now: number
+  onOpenArc?: ((id: number) => void) | undefined
 }
 
 /** Участки дуги сеанса — те же данные, что на графике, но читаемые без наведения */
-export function ArcsTable({ arcs, plan, deviations, now }: Props) {
+export function ArcsTable({ arcs, plan, deviations, now, onOpenArc }: Props) {
   return (
     <div className="overflow-x-auto rounded-[8px] ring-1 ring-line">
       <table className="tnum w-full min-w-[960px] border-collapse bg-panel text-[15px]">
@@ -48,7 +49,7 @@ export function ArcsTable({ arcs, plan, deviations, now }: Props) {
               <tr key={arc.id} className={cn('border-t border-line', bad && 'bg-crit-bg')}>
                 <td className={cn(TD, 'font-mono text-fg2')}>
                   <span className="flex items-center gap-2">
-                    {bad && <span className="inline-block h-5 w-1 rounded-[4px] bg-crit" aria-hidden />}#{idx + 1}
+                    {bad && <span className="inline-block h-5 w-1 rounded-[4px] bg-crit" aria-hidden />}{onOpenArc ? <button type="button" className="font-semibold text-primary underline underline-offset-2" onClick={() => onOpenArc(arc.id)} aria-label={`Анализ дуги №${arc.id}`}>#{idx + 1} · Анализ</button> : `#${idx + 1}`}
                   </span>
                 </td>
                 <td className={TD}>

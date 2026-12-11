@@ -441,6 +441,16 @@ class ArcRunViewSet(viewsets.ReadOnlyModelViewSet):
         return qs.order_by("started_at")
 
     @action(detail=True, methods=["get"])
+    def analysis(self, request, pk=None):
+        from .arc_detail import arc_detail
+        arc = self.get_object()
+        profile = request.query_params.get("profile", "generic")
+        method = arc.session.operation_run.card.method if arc.session.operation_run else arc.session.equipment.method
+        if profile not in ("generic", "tig_dc") or (profile == "tig_dc" and method.process != "tig"):
+            raise ValidationError({"profile": "Профиль анализа недоступен для этого способа сварки."})
+        return Response(arc_detail(arc, profile))
+
+    @action(detail=True, methods=["get"])
     def samples(self, request, pk=None):
         """GET /api/arcs/<id>/samples/?points=1200
 

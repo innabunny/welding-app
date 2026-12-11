@@ -15,10 +15,11 @@ interface Props {
   overview?: boolean
   onOpenAnalysis?: () => void
   now: number
+  onOpenArc?: ((id: number) => void) | undefined
 }
 
 /** График и подробности выбранного сеанса. */
-export function SessionView({ session, post, now, overview = false, onOpenAnalysis }: Props) {
+export function SessionView({ session, post, now, overview = false, onOpenAnalysis, onOpenArc }: Props) {
   const open = session.finishedAt === null
   const arcs = useSessionArcs(session.id, open)
   const deviations = useSessionDeviations(session.id, open)
@@ -36,7 +37,7 @@ export function SessionView({ session, post, now, overview = false, onOpenAnalys
         onShow={() => overview ? onOpenAnalysis?.() : deviationsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
       />
       {!overview && <SessionCard session={session} now={now} />}
-      <SessionChartPanel session={session} arcs={arcList} plan={plan} deviations={devList} tick={post.tick} />
+      <SessionChartPanel session={session} arcs={arcList} plan={plan} deviations={devList} tick={post.tick} onOpenArc={onOpenArc} />
       {!overview && <>
         <section aria-label="Участки дуги" className="flex flex-col gap-3">
           <h2 className="label text-[16px] text-fg">
@@ -51,7 +52,7 @@ export function SessionView({ session, post, now, overview = false, onOpenAnalys
               {open ? 'Сеанс открыт, дуга ещё не зарегистрирована.' : 'В этом сеансе дуга не зажигалась.'}
             </p>
           ) : (
-            <ArcsTable arcs={arcList} plan={plan} deviations={devList} now={now} />
+            <ArcsTable arcs={arcList} plan={plan} deviations={devList} now={now} onOpenArc={onOpenArc} />
           )}
         </section>
         <section ref={deviationsRef} aria-label="Отклонения" className="scroll-mt-20">
